@@ -1,0 +1,134 @@
+import { DurableObject } from 'cloudflare:workers'
+import { VERSION,INPUT_DELAY,CODE,NAME,HASH,MAX_SIGNAL,ROOM_SIZES,validSignal,fits } from '../public/net/protocol.js'
+
+const reject=status=>new Response(null,{status,headers:{'Cache-Control':'no-store'}})
+export default {
+  async fetch(request,env) {
+    const url=new URL(request.url), path=url.pathname.split('/')
+    if(path.length!==4 || path[1]!=='api' || path[2]!=='room' || !CODE.test(path[3]))
+      return reject(404)
+    if(request.method!=='GET' || request.headers.get('Upgrade')?.toLowerCase()!=='websocket')
+      return reject(426)
+    if(request.headers.get('Origin')!==url.origin) return reject(403)
+    if(url.search && url.search!=='?create=1' &&
+      !ROOM_SIZES.some(n=>url.search==='?create=1&size='+n)) return reject(400)
+    try {
+      return await env.ROOMS.get(env.ROOMS.idFromName(path[3])).fetch(request)
+    } catch {return reject(503)}
+  }
+}
+
+const randomID=()=>crypto.randomUUID().replaceAll('-','').slice(-16)
+function send(ws,...args) {
+  if(ws.readyState===1) ws.send(JSON.stringify([VERSION,...args]))
+}
+function drop(ws,reason) {
+  send(ws,'error',reason)
+  ws.close(1008,'Room closed')
+}
+const LIFETIME=600000
+export class Room extends DurableObject {
+  // Attachments survive hibernation. No room map, storage writes or game state.
+  sockets(except) {
+    return this.ctx.getWebSockets().filter(ws=>ws!==except && ws.readyState===1)
+      .map(ws=>({ws,a:ws.deserializeAttachment()}))
+      .sort((p,q)=>p.a.id<q.a.id?-1:1)
+  }
+  fetch(request) {
+    const now=Date.now(), params=new URL(request.url).searchParams, create=params.has('create')
+    for(const {ws,a} of this.sockets()) {
+      if(a.expires<=now || (!a.name && now-a.since>10000)) drop(ws,'Lobby expired.')
+    }
+    const open=this.sockets()
+    if(create && open.length) return reject(409)
+    if(!create && !open.length) return reject(404)
+    const capacity=create?Number(params.get('size')??4):open[0].a.capacity
+    if(!ROOM_SIZES.includes(capacity) || open.length>=capacity || open.some(p=>p.a.match)) return reject(409)
+    const pair=new WebSocketPair(), [client,ws]=Object.values(pair)
+    const a={id:randomID(),capacity,since:now,expires:open[0]?.a.expires??now+LIFETIME,
+      name:null,ready:false,window:now,count:0,total:0}
+    this.ctx.acceptWebSocket(ws)
+    ws.serializeAttachment(a)
+    send(ws,'welcome',a.id)
+    return new Response(null,{status:101,webSocket:client})
+  }
+  publish(reset=false,except) {
+    const users=this.sockets(except).filter(p=>p.a.name)
+    if(reset) for(const {ws,a} of users) {
+      a.ready=false
+      ws.serializeAttachment(a)
+    }
+    const list=users.map(({a})=>({id:a.id,name:a.name,ready:a.ready}))
+    for(const {ws,a} of users) send(ws,'room',list,a.capacity)
+    if(users.length<2 || !users.every(p=>p.a.ready)) return
+    const proposal={id:randomID(),delay:INPUT_DELAY,roster:list.map(m=>[m.id,m.name]),
+      seed:crypto.getRandomValues(new Uint32Array(1))[0]||1}
+    for(const {ws,a} of users) {
+      a.match=proposal.id
+      a.expires=Math.min(a.expires,Date.now()+15000)
+      ws.serializeAttachment(a)
+      send(ws,'proposal',proposal)
+    }
+  }
+  webSocketMessage(ws,raw) {
+    try {
+      const a=ws.deserializeAttachment(),now=Date.now()
+      if(a.sent || ws.readyState!==1) return
+      if(now>a.expires || (!a.name && now-a.since>10000)) return drop(ws,'Lobby expired.')
+      if(now-a.window>=1000) {a.window=now;a.count=0}
+      if(++a.count>64 || ++a.total>400 || !fits(raw,MAX_SIGNAL)) return drop(ws,'Signaling limit reached.')
+      const msg=JSON.parse(raw)
+      if(!Array.isArray(msg) || msg[0]!==VERSION) return drop(ws,'Incompatible client.')
+      const [,type,d,arg,initial]=msg
+      if(!a.name) {
+        if(type!=='join' || msg.length!==3 || typeof d!=='string' || !NAME.test(d) ||
+          this.sockets().some(p=>p.a.match)) return drop(ws,'Invalid join request.')
+        a.name=d
+        ws.serializeAttachment(a)
+        this.publish(true)
+        return
+      }
+      if(type==='signal' && msg.length===4 && validSignal(arg) && d!==a.id) {
+        const peer=this.sockets().find(p=>p.a.id===d && p.a.name)
+        if(!peer || (arg.type && arg.type!==(a.id<d?'offer':'answer'))) return drop(ws,'Invalid destination.')
+        ws.serializeAttachment(a)
+        send(peer.ws,'signal',a.id,arg)
+        return
+      }
+      if(!a.match && type==='ready' && msg.length===3 && typeof d==='boolean') {
+        a.ready=d
+        ws.serializeAttachment(a)
+        this.publish()
+        return
+      }
+      if(a.match && type==='confirm' && msg.length===5 && d===a.match &&
+        typeof arg==='string' && HASH.test(arg) && typeof initial==='string' && HASH.test(initial)) {
+        a.confirm=arg+initial
+        ws.serializeAttachment(a)
+        const users=this.sockets().filter(p=>p.a.name)
+        if(users.some(p=>p.a.match!==d || (p.a.confirm && p.a.confirm!==a.confirm))) {
+          for(const p of users) drop(p.ws,'Inconsistent match parameters.')
+          return
+        }
+        if(users.length<2 || !users.every(p=>p.a.confirm)) return
+        for(const p of users) {
+          p.a.sent=true
+          p.ws.serializeAttachment(p.a)
+          send(p.ws,'go',d)
+        }
+        for(const p of users) p.ws.close(1000,'Ready')
+        return
+      }
+      drop(ws,'Invalid signaling message.')
+    } catch {drop(ws,'Malformed message.')}
+  }
+  webSocketClose(ws) {
+    const a=ws.deserializeAttachment()
+    try {ws.close()} catch {}
+    if(!a?.name || a.sent) return
+    if(a.match) {
+      for(const p of this.sockets(ws)) if(!p.a.sent) drop(p.ws,'Peer left during confirmation.')
+    } else this.publish(true,ws)
+  }
+  webSocketError(ws) {this.webSocketClose(ws)}
+}

@@ -1,0 +1,55 @@
+# Dependencies, local Cloudflare state and build output
+node_modules/
+.wrangler/
+.cache/
+dist/
+out/
+
+# Test runs, diagnostics and downloaded matches
+test-results/
+playwright-report/
+blob-report/
+coverage/
+*.log
+*.har
+*.sqlite*
+*.db
+*.db-*
+futtobe-????????????????.json
+match[0-9]*-[0-9]*.json
+
+# Local configuration and credentials
+.dev.vars*
+.env*
+.direnv/
+.npmrc
+.netrc
+_netrc
+.aws/
+.ssh/
+.cloudflared/
+.secrets*
+secrets/
+secrets.*
+credentials.*
+*.local.json
+*.local.jsonc
+*service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+id_rsa*
+id_ed25519*
+id_ecdsa*
+
+# Editor settings, backups and OS metadata
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.bak
+*.swp
+*~
