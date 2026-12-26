@@ -1,4 +1,5 @@
-export const VERSION=7
+export const VERSION=9
+export const ROOM_PING='room:ping', ROOM_PONG='room:pong'
 export const ROOM_SIZES=Object.freeze([2,4,6,8])
 export const MAX_ONLINE=ROOM_SIZES.at(-1)
 export const INPUT_DELAY=3

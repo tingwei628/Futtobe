@@ -12,7 +12,7 @@ Fight on a floating island in a 3D free-for-all. Each fighter starts with **100 
 
 **Multiplayer** — Choose a room capacity of 2, 4, 6, or 8 and select **Create room**. Share the invite link or 16-character code with friends. Guests select **Join room**. Wait for everyone you invited to connect before selecting **Ready**. The match starts as soon as all connected players are ready, even if the room has empty slots. At least two players are required.
 
-The lobby stays open for remaining players when someone leaves, including the host. If someone leaves during the start countdown, the other players return to Ready in the same room. A lobby with one player closes after 60 seconds without lobby interaction.
+The lobby stays open for remaining players when someone leaves, including the host. An interrupted countdown or startup returns players to the same room. Once a match is underway, two or more remaining players can continue from a shared game state after a brief pause. A single remaining player returns to the lobby, which closes after 60 seconds of inactivity.
 
 | Control | Action |
 | --- | --- |
@@ -73,11 +73,12 @@ sequenceDiagram
     A->>R: Confirm
     B->>R: Confirm
     Note over A,B: Room starts a short countdown and checks that all peers are still ready
-    Note over A,B: Room sends Go and closes signaling sockets
+    Note over A,B: Room sends Go and keeps the room connection open
     loop Match and result verification
         A->>B: Game inputs and state checksums
         B->>A: Game inputs and state checksums
     end
+    Note over R: On departure, coordinate the shared resume tick
 ```
 
 Static file requests go straight to Static Assets. Requests to `/api/room/*` go to the Worker first. STUN helps the browsers discover connection candidates, and gameplay traffic stays on the peer data channels. In larger rooms, every pair opens its own channel and each browser runs the simulation locally. [Static Assets](https://developers.cloudflare.com/workers/static-assets/binding/) · [Workers Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
@@ -109,7 +110,7 @@ npx wrangler deploy
 
 - Use a browser with WebGL 2. Play with a keyboard and mouse or the on-screen touch controls. Opening `public/index.html` directly only displays launch instructions. The local solo server does not host multiplayer rooms.
 - Direct WebRTC connections use STUN without a TURN relay. Some routers and firewalls can prevent a room from connecting. Peers may see one another’s network addresses. Share invitations only with people you trust.
-- Switching tabs pauses solo play. In multiplayer, the match continues and your fighter stops taking input until you return. Your fighter can still take damage. If a browser suspends a tab, a peer disconnects, or the game loses synchronization, the match can time out or end for everyone. Players cannot reconnect or join mid-match.
+- Switching tabs pauses solo play. In multiplayer, your fighter stops taking input and can still take damage. A departure can briefly pause the match while the remaining browsers agree on a common tick. A network failure or mismatch that prevents resynchronization can end the round. Players cannot reconnect or join mid-match.
 - Each player runs the simulation. Checksum comparisons detect disagreements but cannot guarantee fair play. An eight-player room requires 28 direct connections. Public eight-player matches have yet to be verified.
-- Cloudflare usage limits can prevent new rooms from opening. Solo games and matches that have completed signaling can continue without the room service.
+- Cloudflare usage limits can prevent room access. Solo games run locally.
 - Solo wins and settings are stored in the current browser for the site's origin. Changing the browser, host, or port gives you a separate record.

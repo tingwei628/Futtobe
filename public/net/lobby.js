@@ -1,4 +1,5 @@
-import { VERSION,INPUT_DELAY,CODE,ID,NAME,MAX_SIGNAL,ROOM_SIZES,fits } from './protocol.js'
+import { VERSION,INPUT_DELAY,CODE,ID,NAME,MAX_SIGNAL,ROOM_SIZES,ROOM_PING,ROOM_PONG,fits } from './protocol.js'
+import { C } from '../game/sim.js'
 import { Mesh } from './mesh.js'
 import { Lockstep } from './lockstep.js'
 
@@ -23,7 +24,7 @@ export class Lobby {
     const ws=this.ws=new WebSocket(url)
     ws.onopen=()=>this.send('join',prefs.name)
     ws.onmessage=e=>{
-      if(this.closed || this.playing) return
+      if(this.closed || e.data===ROOM_PONG) return
       try {
         if(!fits(e.data,MAX_SIGNAL)) throw Error()
         const msg=JSON.parse(e.data)
@@ -38,7 +39,7 @@ export class Lobby {
     this.timer=setTimeout(()=>this.fail('Signaling timed out. Try again later.'),12000)
   }
   send(...msg) {
-    if(this.closed || this.playing) return
+    if(this.closed) return
     if(this.ws.readyState!==1 || this.ws.bufferedAmount>65536) return this.fail('Signaling unavailable.')
     try {this.ws.send(JSON.stringify([VERSION,...msg]))}
     catch {this.fail('Signaling unavailable.')}
@@ -47,6 +48,7 @@ export class Lobby {
     if(this.members.length===1) this.send('activity')
   }
   show() {
+    if(this.playing) return
     const mine=this.members.find(m=>m.id===this.mesh.id)
     const complete=this.members.length>=2 && this.members.every(p=>p===mine || this.mesh.has(p.id))
     this.hooks.room(this.members,this.mesh,!!(complete&&!this.session),mine?.ready)
@@ -59,52 +61,95 @@ export class Lobby {
     clearTimeout(this.countdownTimer)
     this.starting=this.canLaunch=false
   }
-  handle(type,d,arg) {
+  buildMesh(epoch) {
+    this.mesh?.close()
+    this.epoch=epoch
+    this.mesh=new Mesh(this.id,{
+      signal:(id,data)=>this.send('signal',id,data,epoch),
+      error:reason=>this.session?this.session.fail(reason):this.fail(reason),
+      change:()=>this.show(),
+      message:(id,msg)=>{
+        if(this.aborting || (msg[0]==='sync' && this.cancelled.has(msg[1]?.id))) return
+        if(this.session) this.session.receive(id,msg,performance.now())
+        else if(msg[0]==='sync' && !this.early.has(id)) this.early.set(id,msg)
+        else this.fail('Unexpected peer message.')
+      }
+    })
+  }
+  abort(reason) {
+    if(!this.session) return this.fail(reason)
+    if(this.aborting) return
+    this.aborting=reason
+    this.stopCountdown()
+    clearTimeout(this.timer)
+    this.timer=setTimeout(()=>this.fail('Room did not respond. Try joining again.'),12000)
+    this.send('abort',this.session.params.id)
+  }
+  reportLive() {
+    if(!this.live && !this.reportedLive && !this.aborting) {
+      this.reportedLive=true
+      this.send('live',this.session.params.id)
+    }
+  }
+  handle(type,d,arg,epoch) {
     if(type==='error') return this.fail(String(d).slice(0,128))
     if(type==='idle') return this.expire()
-    if(type==='welcome' && !this.mesh && ID.test(d)) {
-      this.mesh=new Mesh(d,{
-        signal:(id,data)=>this.send('signal',id,data),
-        error:reason=>this.playing?this.session.fail(reason):this.fail(reason),
-        change:()=>this.show(),
-        message:(id,msg)=>{
-          if(msg[0]==='sync' && this.cancelled.has(msg[1]?.id)) return
-          if(this.session) this.session.receive(id,msg,performance.now())
-          else if(msg[0]==='sync' && !this.early.has(id)) this.early.set(id,msg)
-          else this.fail('Unexpected peer message.')
-        }
-      })
+    if(type==='welcome' && !this.id && ID.test(d)) {
+      this.id=d
+      this.heartbeat=setInterval(()=>{
+        if(this.ws.readyState===WebSocket.OPEN && this.ws.bufferedAmount<65536) this.ws.send(ROOM_PING)
+      },25000)
       return
     }
-    if(type==='room' && Array.isArray(d) && ROOM_SIZES.includes(arg) && d.length<=arg &&
+    if(type==='room' && this.id && ID.test(epoch) && Array.isArray(d) && ROOM_SIZES.includes(arg) && d.length<=arg &&
       d.every(m=>typeof m.name==='string' && NAME.test(m.name) && typeof m.ready==='boolean')) {
       clearTimeout(this.timer)
       this.stopCountdown()
       if(this.session) {
         this.cancelled.add(this.session.params.id)
+        this.session.close()
         this.session=null
         this.early.clear()
+        this.hooks.recover()
       }
+      this.playing=this.reportedLive=this.live=false
+      this.revision=null
+      this.aborting=null
       this.capacity=arg
       this.members=d
+      if(this.epoch!==epoch || this.mesh?.closed) {
+        this.early.clear()
+        this.buildMesh(epoch)
+      }
       this.mesh.update(d.map(m=>m.id))
       for(const id of this.early.keys()) if(!this.mesh.links.has(id)) this.early.delete(id)
       this.show()
       return
     }
-    if(type==='signal' && !this.members.some(m=>m.id===d)) return
-    if(type==='signal') return this.mesh.receive(d,arg)
+    if(type==='signal') {
+      if(!this.aborting && epoch===this.epoch && this.members.some(m=>m.id===d))
+        return this.mesh.receive(d,arg)
+      return
+    }
     if(type==='proposal' && !this.session && this.members.every(m=>m.ready) &&
       d.delay===INPUT_DELAY && JSON.stringify(d.roster)===JSON.stringify(this.members.map(m=>[m.id,m.name]))) {
       clearTimeout(this.timer)
-      this.timer=setTimeout(()=>this.fail('Match confirmation timed out.'),12000)
+      if(this.members.some(m=>m.id!==this.id && !this.mesh.has(m.id)))
+        return this.send('abort',d.id)
+      this.timer=setTimeout(()=>this.abort('Match confirmation timed out.'),12000)
       this.session=new Lockstep(d,this.mesh,{
         ...this.hooks,
         ready:p=>this.send('confirm',p.id,p.config,p.initial),
-        error:reason=>{
-          if(this.playing) this.hooks.error(reason)
-          else this.fail(reason)
-        }
+        step:inputs=>{
+          this.hooks.step(inputs)
+          if(this.session.state.tick===C.hz) this.reportLive()
+        },
+        finish:()=>{
+          if(!this.live) return this.reportLive()
+          this.send('finished',this.session.params.id)
+          if(!this.closed) this.hooks.finish()
+        },
+        error:reason=>this.abort(reason)
       })
       this.show()
       this.session.hello()
@@ -113,7 +158,7 @@ export class Lobby {
       return
     }
     if(type==='starting' && this.session && d===this.session.params.id) {
-      if(this.starting) return
+      if(this.starting || this.aborting) return
       this.starting=true
       this.countdownTimer=setTimeout(()=>{
         this.canLaunch=true
@@ -123,34 +168,71 @@ export class Lobby {
       return
     }
     if(type==='go' && this.session && d===this.session.params.id) {
+      if(this.aborting) return
       clearTimeout(this.timer)
+      this.timer=setTimeout(()=>this.abort('Match start timed out.'),12000)
       this.stopCountdown()
       this.playing=true
-      this.ws.onclose=null
-      this.ws.close(1000)
       this.hooks.play(this.session)
       this.session.start(performance.now())
+      return
+    }
+    if(type==='live' && this.playing && this.session && d===this.session.params.id) {
+      if(this.aborting) return
+      clearTimeout(this.timer)
+      this.live=true
+      if(this.session.status==='verified') {
+        this.send('finished',this.session.params.id)
+        if(!this.closed) this.hooks.finish()
+      }
+      return
+    }
+    if(type==='freeze' && this.live && this.session && ID.test(d) && Array.isArray(arg) &&
+      arg.length>=2 && arg.includes(this.id) && new Set(arg).size===arg.length &&
+      arg.every(id=>this.session.ids.includes(id))) {
+      this.revision=d
+      this.survivors=arg
+      const tick=this.session.freeze(arg)
+      clearTimeout(this.timer)
+      this.timer=setTimeout(()=>this.abort('Match resynchronization timed out.'),15000)
+      this.send('frozen',d,tick)
+      return
+    }
+    if(type==='rewind' && this.session && this.revision && d===this.revision) {
+      try {this.send('resynced',d,this.session.prepare(d,arg,this.survivors))}
+      catch {this.abort('Could not restore the match state.')}
+      return
+    }
+    if(type==='resume' && this.session?.pending && d===this.revision) {
+      clearTimeout(this.timer)
+      this.revision=null
+      this.session.resume(performance.now())
+      return
+    }
+    if(type==='finished' && this.session?.done && d===this.session.params.id) {
+      this.close(false)
       return
     }
     throw Error('Unexpected message')
   }
   fail(reason) {
-    if(this.closed || this.playing) return
+    if(this.closed) return
     this.close()
     this.hooks.error(reason)
   }
   expire() {
-    if(this.closed || this.playing) return
+    if(this.closed) return
     this.close()
     this.hooks.idle()
   }
-  close() {
+  close(notify=true) {
     if(this.closed) return
     this.closed=true
     clearTimeout(this.timer)
+    clearInterval(this.heartbeat)
     this.stopCountdown()
     this.ws.onclose=null
-    if(!this.playing && this.ws.readyState===WebSocket.OPEN) {
+    if(notify && this.ws.readyState===WebSocket.OPEN) {
       try {this.ws.send(JSON.stringify([VERSION,'leave']))} catch {}
     }
     this.ws.close(1000)

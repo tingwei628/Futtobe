@@ -15,8 +15,7 @@ export class Mesh {
   }
   unavailable(id,link) {
     if(!link || this.links.get(id)!==link) return
-    if(this.started) return this.fail('A player disconnected. Match cancelled.')
-    // The lobby roster decides membership, independently of data-channel state.
+    // A peer losing its data channel does not remove it from the room roster.
     link.failed=true
     this.callbacks.change()
   }
@@ -107,9 +106,12 @@ export class Mesh {
   send(id,payload) {
     const link=this.links.get(id),dc=link?.dc
     const raw=JSON.stringify([VERSION,this.id,...payload])
-    if(dc?.readyState!=='open' || dc.bufferedAmount>65536 || !fits(raw,1024)) {
-      if(this.started) this.fail('Peer unavailable or network congested.')
-      else this.unavailable(id,link)
+    if(dc?.readyState!=='open') {
+      this.unavailable(id,link)
+      return false
+    }
+    if(!fits(raw,1024) || dc.bufferedAmount>65536) {
+      this.fail('Peer network congested.')
       return false
     }
     try {dc.send(raw);return true} catch {this.unavailable(id,link);return false}

@@ -257,16 +257,25 @@ function multiplayer(code='') {
 }
 $('multiBtn').onclick=()=>multiplayer()
 function openRoom(code,capacity) {
-  dialog('Private room','<div class="roomCode"></div><div class="board"></div><p id="connection">Connecting…</p>')
-  panel.querySelector('.roomCode').textContent=code
-  const copy=button('Copy invite link',async()=>{
-    const link=location.origin+location.pathname+'#room='+code
-    try {await navigator.clipboard.writeText(link);copy.textContent='Link copied!'}
-    catch {window.prompt('Copy this invitation',link)}
-  },'link')
-  const ready=button('Ready',()=>lobby.send('ready',!lobby.members.find(m=>m.id===lobby.mesh.id).ready),'action gold')
-  ready.disabled=true
-  button('Leave room',home,'link')
+  let ready
+  function showRoom(recovered=false) {
+    dialog('Private room','<div class="roomCode"></div><div class="board"></div><p id="connection">Connecting…</p>')
+    panel.querySelector('.roomCode').textContent=code
+    if(recovered) {
+      const note=document.createElement('small')
+      note.textContent='You are still in the same room. Ready up to play again.'
+      panel.append(note)
+    }
+    const copy=button('Copy invite link',async()=>{
+      const link=location.origin+location.pathname+'#room='+code
+      try {await navigator.clipboard.writeText(link);copy.textContent='Link copied!'}
+      catch {window.prompt('Copy this invitation',link)}
+    },'link')
+    ready=button('Ready',()=>lobby.send('ready',!lobby.members.find(m=>m.id===lobby.mesh.id).ready),'action gold')
+    ready.disabled=true
+    button('Leave room',home,'link')
+  }
+  showRoom()
   try {
     lobby=new Lobby(code,capacity,prefs,{
       room(members,mesh,complete,isReady) {
@@ -290,7 +299,20 @@ function openRoom(code,capacity) {
             'Peer unavailable · try leaving and rejoining':'Connecting peers…'
         $('connection').textContent=members.length+'/'+lobby.capacity+' players · '+status
       },
-      play(session){match=session;lobby=null},
+      play(session){match=session},
+      recover() {
+        clearKeys()
+        match=state=null
+        paused=false
+        menu.hidden=false
+        hud.hidden=true
+        view.resize(false)
+        showRoom(true)
+      },
+      resync(s,players,id) {
+        start(s,players,id)
+        notice('Match resumed',45)
+      },
       start,sample,step:advance,notice,finish:conclude,
       idle() {
         home()
@@ -328,7 +350,6 @@ function conclude() {
   }
   panel.append(ranking(ps,true))
   if(match) {
-    match.close()
     button('New room',()=>{home();$('multiBtn').click()},'action gold')
   } else button('Play again',solo,'action gold')
   button('Main menu',home,'link')
@@ -338,7 +359,7 @@ function pause() {
   clearKeys()
   paused=!match
   const resume=()=>{paused=false;panel.close();prevTime=performance.now()}
-  dialog(match?'Leave match?':'Paused',match?'<p>Play continues. Leaving cancels the match for everyone.</p>':'',resume)
+  dialog(match?'Leave match?':'Paused',match?'<p>The match can continue if at least two players stay in the room.</p>':'',resume)
   button('Resume',resume,'action gold')
   button('Main menu',home,'link')
 }

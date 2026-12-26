@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers'
-import { VERSION,INPUT_DELAY,CODE,ID,NAME,HASH,MAX_SIGNAL,ROOM_SIZES,validSignal,fits } from '../public/net/protocol.js'
+import { C } from '../public/game/sim.js'
+import { VERSION,INPUT_DELAY,CODE,ID,NAME,HASH,MAX_SIGNAL,ROOM_SIZES,ROOM_PING,ROOM_PONG,validSignal,fits,integer } from '../public/net/protocol.js'
 
 const reject=status=>new Response(null,{status,headers:{'Cache-Control':'no-store'}})
 export default {
@@ -35,12 +36,19 @@ function drop(ws,reason) {
 }
 const JOIN_TIMEOUT=10000, IDLE_TIMEOUT=60000
 export class Room extends DurableObject {
+  constructor(ctx,env) {
+    super(ctx,env)
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(ROOM_PING,ROOM_PONG))
+  }
   // Attachments keep lobby deadlines across hibernation.
   sockets(except) {
     return this.ctx.getWebSockets().filter(ws=>ws!==except && ws.readyState===1)
       .map(ws=>({ws,a:ws.deserializeAttachment()}))
       .filter(({a})=>a && !a.sent)
       .sort((p,q)=>p.a.id<q.a.id?-1:1)
+  }
+  players(except) {
+    return this.sockets(except).filter(p=>p.a.name)
   }
   expireSockets(now) {
     for(const {ws,a} of this.sockets()) {
@@ -82,7 +90,7 @@ export class Room extends DurableObject {
     const capacity=create?Number(params.get('size')??4):open[0].a.capacity
     if(!ROOM_SIZES.includes(capacity) || open.length>=capacity || open.some(p=>p.a.match)) return reject(409)
     const pair=new WebSocketPair(), [client,ws]=Object.values(pair)
-    const a={id:randomID(),capacity,since:now,idleUntil:0,
+    const a={id:randomID(),epoch:open[0]?.a.epoch??randomID(),capacity,since:now,idleUntil:0,
       name:null,ready:false,window:now,count:0,total:0}
     this.ctx.acceptWebSocket(ws)
     ws.serializeAttachment(a)
@@ -91,18 +99,28 @@ export class Room extends DurableObject {
     return new Response(null,{status:101,webSocket:client})
   }
   publish(reset=false,except) {
-    const users=this.sockets(except).filter(p=>p.a.name)
+    const users=this.players(except)
+    // A cancelled start needs fresh peer links. Reject signaling from the old links.
+    const epoch=reset && users.some(p=>p.a.match)?randomID():null
     if(reset) for(const {ws,a} of users) {
+      if(epoch) a.epoch=epoch
       a.ready=false
       a.match=null
       a.confirm=null
       a.matchPlayers=0
       a.countdown=false
       a.launch=false
+      a.go=false
+      a.live=false
+      a.active=false
+      a.revision=null
+      a.frozen=null
+      a.resumeHash=null
+      a.finished=false
       ws.serializeAttachment(a)
     }
     const list=users.map(({a})=>({id:a.id,name:a.name,ready:a.ready}))
-    for(const {ws,a} of users) send(ws,'room',list,a.capacity)
+    for(const {ws,a} of users) send(ws,'room',list,a.capacity,a.epoch)
     if(users.length<2 || !users.every(p=>p.a.ready)) return
     const proposal={id:randomID(),delay:INPUT_DELAY,roster:list.map(m=>[m.id,m.name]),
       seed:crypto.getRandomValues(new Uint32Array(1))[0]||1}
@@ -112,6 +130,26 @@ export class Room extends DurableObject {
       ws.serializeAttachment(a)
       send(ws,'proposal',proposal)
     }
+  }
+  freezeRound(users) {
+    const revision=randomID(), roster=users.map(p=>p.a.id)
+    for(const {ws,a} of users) {
+      a.revision=revision
+      a.frozen=null
+      a.resumeHash=null
+      a.finished=false
+      ws.serializeAttachment(a)
+      send(ws,'freeze',revision,roster)
+    }
+  }
+  finishRound(users) {
+    for(const {ws,a} of users) {
+      a.sent=true
+      ws.serializeAttachment(a)
+      send(ws,'finished',a.match)
+      ws.close(1000,'Match finished')
+    }
+    return this.scheduleAlarm()
   }
   async webSocketMessage(ws,raw) {
     try {
@@ -140,15 +178,17 @@ export class Room extends DurableObject {
         if(type!=='join' || msg.length!==3 || typeof d!=='string' || !NAME.test(d) ||
           this.sockets().some(p=>p.a.match)) return drop(ws,'Invalid join request.')
         a.name=d
+        a.epoch=this.sockets(ws).find(p=>p.a.name)?.a.epoch??a.epoch
         ws.serializeAttachment(a)
         this.publish(true)
         return await this.scheduleAlarm()
       }
-      if(type==='signal' && msg.length===4 && typeof d==='string' && ID.test(d) && d!==a.id && validSignal(arg)) {
+      if(type==='signal' && msg.length===5 && typeof d==='string' && ID.test(d) && d!==a.id && validSignal(arg)) {
+        if(initial!==a.epoch || a.go) return
         const peer=this.sockets().find(p=>p.a.id===d && p.a.name)
         if(arg.type && arg.type!==(a.id<d?'offer':'answer')) return drop(ws,'Invalid destination.')
         ws.serializeAttachment(a)
-        if(peer) send(peer.ws,'signal',a.id,arg)
+        if(peer?.a.epoch===a.epoch) send(peer.ws,'signal',a.id,arg,a.epoch)
         return
       }
       if(type==='ready' && msg.length===3 && typeof d==='boolean') {
@@ -163,7 +203,7 @@ export class Room extends DurableObject {
         if(d!==a.match) return
         a.confirm=arg+initial
         ws.serializeAttachment(a)
-        const users=this.sockets().filter(p=>p.a.name)
+        const users=this.players()
         if(users.some(p=>p.a.match!==d || (p.a.confirm && p.a.confirm!==a.confirm))) {
           for(const p of users) drop(p.ws,'Inconsistent match parameters.')
           return
@@ -177,19 +217,68 @@ export class Room extends DurableObject {
         return
       }
       if(type==='launch' && msg.length===3 && typeof d==='string' && ID.test(d)) {
-        if(d!==a.match || !a.countdown) return
+        if(d!==a.match || !a.countdown || a.go) return
         a.launch=true
         ws.serializeAttachment(a)
-        const users=this.sockets().filter(p=>p.a.name)
+        const users=this.players()
         // A socket can disappear before its close callback updates the roster.
         if(users.length!==a.matchPlayers || !users.every(p=>p.a.match===d && p.a.launch)) return
-        for(const p of users) {
-          p.a.sent=true
-          p.ws.serializeAttachment(p.a)
-          send(p.ws,'go',d)
+        for(const {ws,a} of users) {
+          a.go=true
+          ws.serializeAttachment(a)
+          send(ws,'go',d)
         }
-        for(const p of users) p.ws.close(1000,'Ready')
-        return await this.scheduleAlarm()
+        return
+      }
+      if(type==='abort' && msg.length===3 && typeof d==='string' && ID.test(d)) {
+        if(d===a.match) this.publish(true)
+        return
+      }
+      if(type==='live' && msg.length===3 && typeof d==='string' && ID.test(d)) {
+        if(d!==a.match || !a.go || a.active) return
+        a.live=true
+        ws.serializeAttachment(a)
+        const users=this.players()
+        if(users.length!==a.matchPlayers || !users.every(p=>p.a.match===d && p.a.live)) return
+        for(const p of users) {
+          p.a.active=true
+          p.ws.serializeAttachment(p.a)
+          send(p.ws,'live',d)
+        }
+        return
+      }
+      if(type==='frozen' && msg.length===4 && typeof d==='string' && ID.test(d) && integer(arg,0,C.ticks)) {
+        if(!a.active || d!==a.revision || a.frozen!==null) return
+        a.frozen=arg
+        ws.serializeAttachment(a)
+        const users=this.players()
+        if(users.length!==a.matchPlayers || !users.every(p=>p.a.revision===d && p.a.frozen!==null)) return
+        const tick=Math.min(...users.map(p=>p.a.frozen))
+        for(const {ws} of users) send(ws,'rewind',d,tick)
+        return
+      }
+      if(type==='resynced' && msg.length===4 && typeof d==='string' && ID.test(d) &&
+        typeof arg==='string' && HASH.test(arg)) {
+        if(!a.active || d!==a.revision || a.frozen===null || a.resumeHash) return
+        a.resumeHash=arg
+        ws.serializeAttachment(a)
+        const users=this.players()
+        if(users.length!==a.matchPlayers || !users.every(p=>p.a.revision===d && p.a.resumeHash)) return
+        if(users.some(p=>p.a.resumeHash!==arg)) return this.publish(true)
+        for(const {ws,a} of users) {
+          a.revision=null
+          ws.serializeAttachment(a)
+          send(ws,'resume',d)
+        }
+        return
+      }
+      if(type==='finished' && msg.length===3 && typeof d==='string' && ID.test(d)) {
+        if(d!==a.match || !a.active || a.revision) return
+        a.finished=true
+        ws.serializeAttachment(a)
+        const users=this.players()
+        if(users.length===a.matchPlayers && users.every(p=>p.a.finished)) return await this.finishRound(users)
+        return
       }
       drop(ws,'Invalid signaling message.')
     } catch {drop(ws,'Malformed message.')}
@@ -200,7 +289,17 @@ export class Room extends DurableObject {
       a.sent=true
       ws.serializeAttachment(a)
     }
-    if(a.name) this.publish(true,ws)
+    if(a.name) {
+      const remaining=this.players(ws)
+      if(remaining.length && remaining.every(p=>p.a.finished)) return this.finishRound(remaining)
+      if(a.active && remaining.length>=2) {
+        for(const {ws,a} of remaining) {
+          a.matchPlayers=remaining.length
+          ws.serializeAttachment(a)
+        }
+        this.freezeRound(remaining)
+      } else this.publish(true,ws)
+    }
     return this.scheduleAlarm(ws)
   }
   webSocketClose(ws) {
