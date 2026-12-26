@@ -216,13 +216,4 @@ export class Lockstep {
     this.setBackground(false)
     this.mesh.close()
   }
-  download() {
-    const text=JSON.stringify({params:this.params,inputs:this.log,tick:this.state.tick,hash:checksum(this.state)})
-    const url=URL.createObjectURL(new Blob([text],{type:'application/json'}))
-    const a=document.createElement('a')
-    a.download='futtobe-'+this.params.id+'.json'
-    a.href=url
-    a.click()
-    setTimeout(()=>URL.revokeObjectURL(url),1000)
-  }
 }

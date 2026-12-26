@@ -10,6 +10,7 @@ export function newCode() {
 export class Lobby {
   members=[]
   early=new Map()
+  cancelled=new Set()
   constructor(code,capacity,prefs,hooks) {
     if(!CODE.test(code)) throw Error('Invalid room code.')
     this.hooks=hooks
@@ -30,7 +31,10 @@ export class Lobby {
         this.handle(...msg.slice(1))
       } catch {this.fail('Room protocol error. Reload to check for updates.')}
     }
-    ws.onclose=()=>this.fail('Room unavailable or signaling quota reached. Check your code or try later. Solo is still available.')
+    ws.onclose=e=>{
+      if(e.reason==='Room idle') this.expire()
+      else this.fail('Room unavailable or signaling quota reached. Check your code or try later. Solo is still available.')
+    }
     this.timer=setTimeout(()=>this.fail('Signaling timed out. Try again later.'),12000)
   }
   send(...msg) {
@@ -39,6 +43,9 @@ export class Lobby {
     try {this.ws.send(JSON.stringify([VERSION,...msg]))}
     catch {this.fail('Signaling unavailable.')}
   }
+  activity() {
+    if(this.members.length===1) this.send('activity')
+  }
   show() {
     const mine=this.members.find(m=>m.id===this.mesh.id)
     const complete=this.members.length>=2 && this.members.every(p=>p===mine || this.mesh.has(p.id))
@@ -46,14 +53,14 @@ export class Lobby {
   }
   handle(type,d,arg) {
     if(type==='error') return this.fail(String(d).slice(0,128))
+    if(type==='idle') return this.expire()
     if(type==='welcome' && !this.mesh && ID.test(d)) {
-      clearTimeout(this.timer)
-      this.timer=setTimeout(()=>this.fail('Lobby expired. Open a new room.'),600000)
       this.mesh=new Mesh(d,{
         signal:(id,data)=>this.send('signal',id,data),
         error:reason=>this.playing?this.session.fail(reason):this.fail(reason),
         change:()=>this.show(),
         message:(id,msg)=>{
+          if(msg[0]==='sync' && this.cancelled.has(msg[1]?.id)) return
           if(this.session) this.session.receive(id,msg,performance.now())
           else if(msg[0]==='sync' && !this.early.has(id)) this.early.set(id,msg)
           else this.fail('Unexpected peer message.')
@@ -61,8 +68,14 @@ export class Lobby {
       })
       return
     }
-    if(type==='room' && Array.isArray(d) && !this.session && ROOM_SIZES.includes(arg) && d.length<=arg &&
+    if(type==='room' && Array.isArray(d) && ROOM_SIZES.includes(arg) && d.length<=arg &&
       d.every(m=>typeof m.name==='string' && NAME.test(m.name) && typeof m.ready==='boolean')) {
+      clearTimeout(this.timer)
+      if(this.session) {
+        this.cancelled.add(this.session.params.id)
+        this.session=null
+        this.early.clear()
+      }
       this.capacity=arg
       this.members=d
       this.mesh.update(d.map(m=>m.id))
@@ -70,6 +83,7 @@ export class Lobby {
       this.show()
       return
     }
+    if(type==='signal' && !this.members.some(m=>m.id===d)) return
     if(type==='signal') return this.mesh.receive(d,arg)
     if(type==='proposal' && !this.session && this.members.every(m=>m.ready) &&
       d.delay===INPUT_DELAY && JSON.stringify(d.roster)===JSON.stringify(this.members.map(m=>[m.id,m.name]))) {
@@ -79,7 +93,7 @@ export class Lobby {
         ...this.hooks,
         ready:p=>this.send('confirm',p.id,p.config,p.initial),
         error:reason=>{
-          if(this.playing) this.hooks.error(reason,this.session)
+          if(this.playing) this.hooks.error(reason)
           else this.fail(reason)
         }
       })
@@ -104,6 +118,11 @@ export class Lobby {
     if(this.closed || this.playing) return
     this.close()
     this.hooks.error(reason)
+  }
+  expire() {
+    if(this.closed || this.playing) return
+    this.close()
+    this.hooks.idle()
   }
   close() {
     this.closed=true

@@ -76,7 +76,12 @@ try {view=buildScene(canvas)} catch(err) {
 let state=null,paused=false,me=0,names=[],elapsed=0,prevTime=0,noticeUntil=0
 let look=192,match=null,lobby=null
 const controls=new Controls()
-function clearKeys(){controls.reset(look)}
+const touchKeys=$('touchKeys'), activeTouches=new Map()
+function clearKeys() {
+  for(const key of activeTouches.values()) delete key.dataset.held
+  activeTouches.clear()
+  controls.reset(look)
+}
 function home() {
   clearKeys()
   lobby?.close()
@@ -158,6 +163,7 @@ function updateHealth(rows,final=false) {
   const eliminated=!state.players[me].hp
   $('spectate').hidden=!eliminated || state.winner!==null
   $('super').hidden=eliminated
+  touchKeys.hidden=eliminated
   $('retry').hidden=!!match
 }
 function notice(text,ticks=32) {
@@ -273,24 +279,30 @@ function openRoom(code,capacity) {
           row.innerHTML='<i></i><span></span><small></small>'
           row.firstChild.style.background='#'+suits[i].toString(16).padStart(6,'0')
           row.children[1].textContent=m.name+(mine?' • You':'')
-          row.lastChild.textContent=m.ready?'Ready':mine||mesh.has(m.id)?'Connected':'Linking…'
+          row.lastChild.textContent=mesh.links.get(m.id)?.failed?'Disconnected':
+            m.ready?'Ready':mine||mesh.has(m.id)?'Connected':'Linking…'
           board.append(row)
         }
         ready.disabled=!complete
         ready.textContent=isReady?'Unready':'Ready'
-        const status=lobby.session?'Checking match…':members.length<2?'Invite another player':
-          complete?'Ready up to start':'Connecting peers…'
+        const status=lobby.session?'Checking match…':members.length<2?'Invite someone · closes after 1 minute idle':
+          complete?'Ready up to start':Array.from(mesh.links.values()).some(link=>link.failed)?
+            'Peer unavailable · try leaving and rejoining':'Connecting peers…'
         $('connection').textContent=members.length+'/'+lobby.capacity+' players · '+status
       },
       play(session){match=session;lobby=null},
       start,sample,step:advance,notice,finish:conclude,
-      error(reason,session) {
+      idle() {
+        home()
+        dialog('Room closed','<p>The room closed after one minute of inactivity with one player remaining.</p>')
+        button('Multiplayer',()=>multiplayer(),'action gold')
+        button('Main menu',home,'link')
+      },
+      error(reason) {
+        const wasPlaying=!!match
         home()
         errorPage(reason)
-        if(session) {
-          $('debug').hidden=true
-          button('Save input log',()=>session.download(),'link')
-        }
+        if(wasPlaying) $('debug').hidden=true
       }
     })
   } catch {errorPage('Could not open signaling. Try a secure browser or play solo.')}
@@ -316,10 +328,8 @@ function conclude() {
   }
   panel.append(ranking(ps,true))
   if(match) {
-    const session=match
-    session.close()
+    match.close()
     button('New room',()=>{home();$('multiBtn').click()},'action gold')
-    button('Save input log',()=>session.download(),'link')
   } else button('Play again',solo,'action gold')
   button('Main menu',home,'link')
 }
@@ -346,9 +356,30 @@ window.addEventListener('keydown',e=>{
   if(e.key==='Escape'){e.preventDefault();pause()}
 })
 window.addEventListener('keyup',e=>controls.key(e.code||e.key,false))
-canvas.addEventListener('pointermove',e=>{
-  if(state && !paused && (e.movementX || e.movementY)) controls.point(e.clientX,e.clientY)
+panel.addEventListener('pointerdown',()=>lobby?.activity())
+panel.addEventListener('keydown',e=>{if(!e.repeat) lobby?.activity()})
+touchKeys.addEventListener('pointerdown',e=>{
+  const key=e.target.closest('[data-key]')
+  if(!key || e.button!==0 || !state || paused || panel.open || touchKeys.hidden) return
+  e.preventDefault()
+  key.setPointerCapture(e.pointerId)
+  activeTouches.set(e.pointerId,key)
+  key.dataset.held=''
+  controls.key(key.dataset.key,true,e.pointerId)
 })
+function releaseTouch(e) {
+  const key=activeTouches.get(e.pointerId)
+  if(!key) return
+  activeTouches.delete(e.pointerId)
+  controls.key(key.dataset.key,false,e.pointerId)
+  if(!Array.from(activeTouches.values()).includes(key)) delete key.dataset.held
+}
+for(const event of ['pointerup','pointercancel','lostpointercapture'])
+  touchKeys.addEventListener(event,releaseTouch)
+canvas.addEventListener('pointermove',e=>{
+  if(e.pointerType!=='touch' && state && !paused && (e.movementX || e.movementY)) controls.point(e.clientX,e.clientY)
+})
+canvas.addEventListener('touchstart',e=>e.preventDefault(),{passive:false})
 // Mouse events report each button transition even when another button is held.
 canvas.addEventListener('mousedown',e=>{
   if(!state || paused) return
@@ -357,7 +388,7 @@ canvas.addEventListener('mousedown',e=>{
 })
 canvas.addEventListener('contextmenu',e=>{if(state) e.preventDefault()})
 window.addEventListener('mouseup',e=>controls.button(e.button,false))
-window.addEventListener('pointercancel',clearKeys)
+canvas.addEventListener('pointercancel',clearKeys)
 window.addEventListener('blur',clearKeys)
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden) clearKeys()

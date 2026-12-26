@@ -9,7 +9,17 @@ export class Mesh {
     this.id=id
     this.callbacks=callbacks
   }
-  has(id){return this.links.get(id)?.dc?.readyState==='open'}
+  has(id) {
+    const link=this.links.get(id)
+    return !link?.failed && link?.dc?.readyState==='open'
+  }
+  unavailable(id,link) {
+    if(!link || this.links.get(id)!==link) return
+    if(this.started) return this.fail('A player disconnected. Match cancelled.')
+    // The lobby roster decides membership, independently of data-channel state.
+    link.failed=true
+    this.callbacks.change()
+  }
   fail(reason) {
     if(!this.closed) {
       this.close()
@@ -28,25 +38,29 @@ export class Mesh {
     const link={pc,dc:null,pending:[],seen:new Set(),chain:Promise.resolve()}
     this.links.set(id,link)
     const active=()=>this.links.get(id)===link
-    const error=()=>{if(active()) this.fail('Peer connection failed. Check your network or NAT. No TURN relay is available.')}
+    const disconnected=()=>this.unavailable(id,link)
+    const connected=()=>{
+      clearTimeout(link.timer)
+      if(!active()) return
+      link.failed=false
+      this.callbacks.change()
+    }
     const emit=d=>{if(active() && !this.started) this.callbacks.signal(id,d)}
-    link.timer=setTimeout(error,18000)
+    link.timer=setTimeout(disconnected,18000)
     pc.onicecandidate=e=>{if(e.candidate?.candidate) emit(e.candidate.toJSON())}
     pc.onconnectionstatechange=()=>{
-      if(['closed','failed','disconnected'].includes(pc.connectionState)) error()
+      if(['closed','failed','disconnected'].includes(pc.connectionState)) disconnected()
+      else if(pc.connectionState==='connected' && link.dc?.readyState==='open') connected()
     }
     const attach=dc=>{
       if(!active() || link.dc || dc.label!==label || !dc.ordered || dc.maxRetransmits!==null || dc.maxPacketLifeTime!==null) {
         dc.close()
-        error()
+        disconnected()
         return
       }
       link.dc=dc
-      dc.onopen=()=>{
-        clearTimeout(link.timer)
-        if(active()) this.callbacks.change()
-      }
-      dc.onerror=dc.onclose=error
+      dc.onopen=connected
+      dc.onerror=dc.onclose=disconnected
       let count=0,last=performance.now()
       dc.onmessage=e=>{
         if(!active()) return
@@ -60,10 +74,10 @@ export class Mesh {
         } catch {this.fail('Invalid peer message. Match cancelled.')}
       }
     }
-    pc.ondatachannel=e=>initiator?error():attach(e.channel)
+    pc.ondatachannel=e=>initiator?e.channel.close():attach(e.channel)
     if(initiator) {
       attach(pc.createDataChannel(label,{ordered:true}))
-      link.chain=pc.createOffer().then(d=>pc.setLocalDescription(d)).then(()=>emit(pc.localDescription.toJSON())).catch(error)
+      link.chain=pc.createOffer().then(d=>pc.setLocalDescription(d)).then(()=>emit(pc.localDescription.toJSON())).catch(disconnected)
     }
   }
   receive(id,data) {
@@ -88,16 +102,17 @@ export class Mesh {
         await pc.setLocalDescription(await pc.createAnswer())
         if(this.links.get(id)===link) this.callbacks.signal(id,pc.localDescription.toJSON())
       }
-    }).catch(()=>{if(this.links.get(id)===link) this.fail('Could not negotiate WebRTC.')})
+    }).catch(()=>this.unavailable(id,link))
   }
   send(id,payload) {
-    const dc=this.links.get(id)?.dc
+    const link=this.links.get(id),dc=link?.dc
     const raw=JSON.stringify([VERSION,this.id,...payload])
     if(dc?.readyState!=='open' || dc.bufferedAmount>65536 || !fits(raw,1024)) {
-      this.fail('Peer unavailable or network congested.')
+      if(this.started) this.fail('Peer unavailable or network congested.')
+      else this.unavailable(id,link)
       return false
     }
-    try {dc.send(raw);return true} catch {this.fail('Data channel closed.');return false}
+    try {dc.send(raw);return true} catch {this.unavailable(id,link);return false}
   }
   all(payload) {
     for(const id of this.links.keys()) if(!this.send(id,payload)) return false

@@ -27,21 +27,31 @@ export function assistedAim(p,players,heading,pointer,bolt=false) {
 
 export class Controls {
   keys=new Set()
+  keySources=new Map()
   constructor() {this.reset(192)}
   reset(heading=this.heading) {
     this.keys.clear()
+    this.keySources.clear()
     this.mouse=false
     this.heading=heading
     this.target=null
     this.held=this.tap=false
     this.special=0
   }
-  key(code,down) {
+  key(code,down,source='keyboard') {
     // Physical codes are independent of Shift, Caps Lock and the current IME.
     if(code.length===1) code='Key'+code.toUpperCase()
     if(!movement.has(code) && code!=='Space' && !specials[code]) return false
-    if(!down) this.keys.delete(code)
-    else if(!this.keys.has(code)){
+    const held=this.keySources.get(code)
+    if(!down) {
+      held?.delete(source)
+      if(!held?.size) {
+        this.keySources.delete(code)
+        this.keys.delete(code)
+      }
+    } else if(held) held.add(source)
+    else {
+      this.keySources.set(code,new Set([source]))
       this.keys.add(code)
       if(code.startsWith('Arrow') || code==='Space') this.mouse=false
       if(code==='Space') this.tap=true

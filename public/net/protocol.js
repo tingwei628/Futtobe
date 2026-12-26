@@ -1,4 +1,4 @@
-export const VERSION=5
+export const VERSION=6
 export const ROOM_SIZES=Object.freeze([2,4,6,8])
 export const MAX_ONLINE=ROOM_SIZES.at(-1)
 export const INPUT_DELAY=3
