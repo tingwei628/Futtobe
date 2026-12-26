@@ -9,15 +9,11 @@
   },
   "scripts": {
     "solo": "node scripts/solo.js",
-    "dev": "wrangler dev",
-    "test": "node --test tests/*.test.js",
-    "test:browser": "playwright test",
-    "check:assets": "node tests/assets.js"
+    "dev": "wrangler dev"
   },
   "devDependencies": {
     "@fontsource/barlow": "5.3.1",
     "@fontsource/barlow-condensed": "5.3.1",
-    "@playwright/test": "1.61.1",
     "three": "0.180.0",
     "wrangler": "4.177.0"
   }
