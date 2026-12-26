@@ -234,6 +234,25 @@ export function buildScene(canvas) {
     }
     for(const f of fx) f.start=-100
   }
+  function end() {
+    for(const wave of pool.splice(0)) {
+      wave.removeFromParent()
+      wave.material.dispose()
+    }
+    for(const p of players.splice(0)) {
+      for(const part of [p.group,p.hpBar,p.marker,p.shadow,p.sweep,p.shield,p.guard]) {
+        part.removeFromParent()
+        part.traverse(obj=>{
+          if(!obj.isMesh) return
+          if(obj.geometry!==barPlane && obj.geometry!==circle) obj.geometry.dispose()
+          if(obj.material!==paint && obj.material!==shade) obj.material.dispose()
+        })
+      }
+    }
+    plane.dispose()
+    barPlane.dispose()
+    resize(false)
+  }
   function cursor(mx,my,p) {
     return [(mx/innerWidth-.5)*W*1000-p.x, ((my/innerHeight-.5)*H-.18)*1000/Math.sin(angle)-p.z]
   }
@@ -355,5 +374,5 @@ export function buildScene(canvas) {
     renderer.dispose()
   }
   resize(false)
-  return {resize,start,remember,cursor,effects,render,dispose}
+  return {resize,start,end,remember,cursor,effects,render,dispose}
 }

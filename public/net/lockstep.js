@@ -230,6 +230,7 @@ export class Lockstep {
       this.buffer.delete(t)
       this.log.push(row)
       this.hooks.step(row)
+      if(this.done) break
       this.lastProgress=now
       const final=this.state.winner!==null
       if(this.finalTick!==null && (final ? t+1!==this.finalTick : t+1>=this.finalTick)) {
@@ -271,13 +272,22 @@ export class Lockstep {
   }
   fail(reason) {
     if(this.done) return
+    const {error}=this.hooks
     this.status='cancelled'
     this.close()
-    this.hooks.error(reason)
+    error(reason)
   }
   close() {
+    if(this.closed) return
+    this.closed=true
     this.done=true
     this.setBackground(false)
     this.mesh.close()
+    this.buffer.clear()
+    this.reports.clear()
+    this.synced.clear()
+    this.confirmed.clear()
+    this.log.length=0
+    this.pending=this.baseline=this.hooks=null
   }
 }

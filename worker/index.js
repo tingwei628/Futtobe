@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers'
 import { C } from '../public/game/sim.js'
-import { VERSION,INPUT_DELAY,CODE,ID,NAME,HASH,MAX_SIGNAL,ROOM_SIZES,ROOM_PING,ROOM_PONG,validSignal,fits,integer } from '../public/net/protocol.js'
+import { VERSION,INPUT_DELAY,CODE,ID,NAME,HASH,MAX_SIGNAL,ROOM_SIZES,ROOM_PING,ROOM_PONG,LONE_WAIT_MS,validSignal,fits,integer } from '../public/net/protocol.js'
 
 const reject=status=>new Response(null,{status,headers:{'Cache-Control':'no-store'}})
 export default {
@@ -34,7 +34,7 @@ function drop(ws,reason) {
   send(ws,'error',reason)
   ws.close(1008,'Room closed')
 }
-const JOIN_TIMEOUT=10000, IDLE_TIMEOUT=60000
+const JOIN_TIMEOUT=10000
 export class Room extends DurableObject {
   constructor(ctx,env) {
     super(ctx,env)
@@ -50,30 +50,29 @@ export class Room extends DurableObject {
   players(except) {
     return this.sockets(except).filter(p=>p.a.name)
   }
+  expireRoom(now) {
+    const sockets=this.sockets()
+    if(!sockets.some(({a})=>a.readyBy && now>=a.readyBy)) return false
+    for(const {ws,a} of sockets) {
+      a.sent=true
+      ws.serializeAttachment(a)
+      send(ws,'ready-timeout')
+      ws.close(1000,'Ready deadline expired')
+    }
+    return true
+  }
   expireSockets(now) {
+    if(this.expireRoom(now)) return true
     for(const {ws,a} of this.sockets()) {
       if(!a.name && now-a.since>=JOIN_TIMEOUT) drop(ws,'Join timed out.')
-      else if(a.idleUntil && now>=a.idleUntil) {
-        send(ws,'idle')
-        ws.close(1000,'Room idle')
-      }
     }
+    return false
   }
   scheduleAlarm(except) {
-    const sockets=this.sockets(except)
-    const alone=sockets.filter(p=>p.a.name).length===1
     let next=Infinity
-    for(const {ws,a} of sockets) {
-      if(!a.name) {
-        next=Math.min(next,a.since+JOIN_TIMEOUT)
-        continue
-      }
-      const idleUntil=alone?(a.idleUntil || Date.now()+IDLE_TIMEOUT):0
-      if(idleUntil!==a.idleUntil) {
-        a.idleUntil=idleUntil
-        ws.serializeAttachment(a)
-      }
-      if(idleUntil) next=Math.min(next,idleUntil)
+    for(const {a} of this.sockets(except)) {
+      if(!a.name) next=Math.min(next,a.since+JOIN_TIMEOUT)
+      if(a.readyBy) next=Math.min(next,a.readyBy)
     }
     return Number.isFinite(next)?this.ctx.storage.setAlarm(next):this.ctx.storage.deleteAlarm()
   }
@@ -83,14 +82,14 @@ export class Room extends DurableObject {
   }
   async fetch(request) {
     const now=Date.now(), params=new URL(request.url).searchParams, create=params.has('create')
-    this.expireSockets(now)
+    if(this.expireSockets(now)) await this.scheduleAlarm()
     const open=this.sockets()
     if(create && open.length) return reject(409)
     if(!create && !open.length) return reject(404)
     const capacity=create?Number(params.get('size')??4):open[0].a.capacity
     if(!ROOM_SIZES.includes(capacity) || open.length>=capacity || open.some(p=>p.a.match)) return reject(409)
     const pair=new WebSocketPair(), [client,ws]=Object.values(pair)
-    const a={id:randomID(),epoch:open[0]?.a.epoch??randomID(),capacity,since:now,idleUntil:0,
+    const a={id:randomID(),epoch:open[0]?.a.epoch??randomID(),capacity,since:now,readyBy:0,
       name:null,ready:false,window:now,count:0,total:0}
     this.ctx.acceptWebSocket(ws)
     ws.serializeAttachment(a)
@@ -119,8 +118,17 @@ export class Room extends DurableObject {
       a.finished=false
       ws.serializeAttachment(a)
     }
+    // Once a room has only one player, only another player's Ready clears the deadline.
+    const waiting=users.find(p=>p.a.readyBy) ?? (users.length===1?users[0]:null)
+    let remaining=0
+    if(waiting) {
+      const now=Date.now(),{ws,a}=waiting
+      a.readyBy=users.some(p=>p!==waiting && p.a.ready)?0:(a.readyBy || now+LONE_WAIT_MS)
+      ws.serializeAttachment(a)
+      if(a.readyBy) remaining=Math.max(0,a.readyBy-now)
+    }
     const list=users.map(({a})=>({id:a.id,name:a.name,ready:a.ready}))
-    for(const {ws,a} of users) send(ws,'room',list,a.capacity,a.epoch)
+    for(const {ws,a} of users) send(ws,'room',list,a.capacity,a.epoch,remaining)
     if(users.length<2 || !users.every(p=>p.a.ready)) return
     const proposal={id:randomID(),delay:INPUT_DELAY,roster:list.map(m=>[m.id,m.name]),
       seed:crypto.getRandomValues(new Uint32Array(1))[0]||1}
@@ -155,8 +163,7 @@ export class Room extends DurableObject {
     try {
       const a=ws.deserializeAttachment(),now=Date.now()
       if(a.sent || ws.readyState!==1) return
-      if((a.idleUntil && now>=a.idleUntil) || (!a.name && now-a.since>=JOIN_TIMEOUT))
-        return this.alarm()
+      if(!a.name && now-a.since>=JOIN_TIMEOUT) return this.alarm()
       if(now-a.window>=1000) {a.window=now;a.count=0}
       if(++a.count>64 || !fits(raw,MAX_SIGNAL)) return drop(ws,'Signaling limit reached.')
       const msg=JSON.parse(raw)
@@ -167,14 +174,9 @@ export class Room extends DurableObject {
         ws.close(1000,'Left room')
         return await pending
       }
-      if(a.name && type==='activity' && msg.length===2) {
-        // If the current alarm fires first, it reads this updated deadline.
-        if(a.idleUntil) a.idleUntil=now+IDLE_TIMEOUT
-        ws.serializeAttachment(a)
-        return
-      }
       if(++a.total>400) return drop(ws,'Signaling limit reached.')
       if(!a.name) {
+        if(this.expireRoom(now)) return await this.scheduleAlarm()
         if(type!=='join' || msg.length!==3 || typeof d!=='string' || !NAME.test(d) ||
           this.sockets().some(p=>p.a.match)) return drop(ws,'Invalid join request.')
         a.name=d
@@ -192,11 +194,12 @@ export class Room extends DurableObject {
         return
       }
       if(type==='ready' && msg.length===3 && typeof d==='boolean') {
+        if(this.expireRoom(now)) return await this.scheduleAlarm()
         if(a.match) return
         a.ready=d
         ws.serializeAttachment(a)
         this.publish()
-        return
+        return await this.scheduleAlarm()
       }
       if(type==='confirm' && msg.length===5 && typeof d==='string' && ID.test(d) &&
         typeof arg==='string' && HASH.test(arg) && typeof initial==='string' && HASH.test(initial)) {
@@ -231,7 +234,10 @@ export class Room extends DurableObject {
         return
       }
       if(type==='abort' && msg.length===3 && typeof d==='string' && ID.test(d)) {
-        if(d===a.match) this.publish(true)
+        if(d===a.match) {
+          this.publish(true)
+          await this.scheduleAlarm()
+        }
         return
       }
       if(type==='live' && msg.length===3 && typeof d==='string' && ID.test(d)) {
@@ -264,7 +270,10 @@ export class Room extends DurableObject {
         ws.serializeAttachment(a)
         const users=this.players()
         if(users.length!==a.matchPlayers || !users.every(p=>p.a.revision===d && p.a.resumeHash)) return
-        if(users.some(p=>p.a.resumeHash!==arg)) return this.publish(true)
+        if(users.some(p=>p.a.resumeHash!==arg)) {
+          this.publish(true)
+          return await this.scheduleAlarm()
+        }
         for(const {ws,a} of users) {
           a.revision=null
           ws.serializeAttachment(a)

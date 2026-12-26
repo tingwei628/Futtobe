@@ -21,8 +21,9 @@ export class Mesh {
   }
   fail(reason) {
     if(!this.closed) {
+      const {error}=this.callbacks
       this.close()
-      this.callbacks.error(reason)
+      error(reason)
     }
   }
   update(ids) {
@@ -95,9 +96,10 @@ export class Mesh {
       }
       if(pc.remoteDescription || data.type!==(id<this.id?'offer':'answer')) throw Error()
       await pc.setRemoteDescription(data)
+      if(this.links.get(id)!==link) return
       for(const item of pending) await pc.addIceCandidate(item)
       pending.length=0
-      if(data.type==='offer') {
+      if(data.type==='offer' && this.links.get(id)===link) {
         await pc.setLocalDescription(await pc.createAnswer())
         if(this.links.get(id)===link) this.callbacks.signal(id,pc.localDescription.toJSON())
       }
@@ -125,11 +127,19 @@ export class Mesh {
     if(!link) return
     this.links.delete(id)
     clearTimeout(link.timer)
-    link.dc?.close()
+    link.pc.onicecandidate=link.pc.onconnectionstatechange=link.pc.ondatachannel=null
+    if(link.dc) {
+      link.dc.onopen=link.dc.onerror=link.dc.onclose=link.dc.onmessage=null
+      link.dc.close()
+    }
     link.pc.close()
+    link.pending.length=0
+    link.seen.clear()
   }
   close(){
+    if(this.closed) return
     this.closed=true
     for(const id of this.links.keys()) this.remove(id)
+    this.callbacks=null
   }
 }

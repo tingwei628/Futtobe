@@ -1,4 +1,4 @@
-import { VERSION,INPUT_DELAY,CODE,ID,NAME,MAX_SIGNAL,ROOM_SIZES,ROOM_PING,ROOM_PONG,fits } from './protocol.js'
+import { VERSION,LONE_WAIT_MS,INPUT_DELAY,CODE,ID,NAME,MAX_SIGNAL,ROOM_SIZES,ROOM_PING,ROOM_PONG,fits,integer } from './protocol.js'
 import { C } from '../game/sim.js'
 import { Mesh } from './mesh.js'
 import { Lockstep } from './lockstep.js'
@@ -33,7 +33,7 @@ export class Lobby {
       } catch {this.fail('Room protocol error. Reload to check for updates.')}
     }
     ws.onclose=e=>{
-      if(e.reason==='Room idle') this.expire()
+      if(e.reason==='Ready deadline expired') this.expire()
       else this.fail('Room unavailable or signaling quota reached. Check your code or try later. Solo is still available.')
     }
     this.timer=setTimeout(()=>this.fail('Signaling timed out. Try again later.'),12000)
@@ -44,8 +44,21 @@ export class Lobby {
     try {this.ws.send(JSON.stringify([VERSION,...msg]))}
     catch {this.fail('Signaling unavailable.')}
   }
-  activity() {
-    if(this.members.length===1) this.send('activity')
+  showReadyDeadline(remaining) {
+    clearInterval(this.readyTimer)
+    this.readyTimer=null
+    if(!remaining) return this.hooks.readyDeadline(null)
+    const end=performance.now()+remaining
+    const show=()=>{
+      const seconds=Math.max(0,Math.ceil((end-performance.now())/1000))
+      this.hooks.readyDeadline(seconds)
+      if(!seconds) {
+        clearInterval(this.readyTimer)
+        this.readyTimer=null
+      }
+    }
+    this.readyTimer=setInterval(show,250)
+    show()
   }
   show() {
     if(this.playing) return
@@ -91,9 +104,10 @@ export class Lobby {
       this.send('live',this.session.params.id)
     }
   }
-  handle(type,d,arg,epoch) {
+  handle(type,d,arg,epoch,remaining) {
     if(type==='error') return this.fail(String(d).slice(0,128))
-    if(type==='idle') return this.expire()
+    if(type==='ready-timeout') return this.expire()
+    if(this.aborting && ['freeze','rewind','resume'].includes(type)) return
     if(type==='welcome' && !this.id && ID.test(d)) {
       this.id=d
       this.heartbeat=setInterval(()=>{
@@ -101,7 +115,8 @@ export class Lobby {
       },25000)
       return
     }
-    if(type==='room' && this.id && ID.test(epoch) && Array.isArray(d) && ROOM_SIZES.includes(arg) && d.length<=arg &&
+    if(type==='room' && this.id && ID.test(epoch) && integer(remaining,0,LONE_WAIT_MS) &&
+      Array.isArray(d) && ROOM_SIZES.includes(arg) && d.length<=arg &&
       d.every(m=>typeof m.name==='string' && NAME.test(m.name) && typeof m.ready==='boolean')) {
       clearTimeout(this.timer)
       this.stopCountdown()
@@ -124,6 +139,7 @@ export class Lobby {
       this.mesh.update(d.map(m=>m.id))
       for(const id of this.early.keys()) if(!this.mesh.links.has(id)) this.early.delete(id)
       this.show()
+      this.showReadyDeadline(remaining)
       return
     }
     if(type==='signal') {
@@ -142,7 +158,7 @@ export class Lobby {
         ready:p=>this.send('confirm',p.id,p.config,p.initial),
         step:inputs=>{
           this.hooks.step(inputs)
-          if(this.session.state.tick===C.hz) this.reportLive()
+          if(this.session?.state.tick===C.hz) this.reportLive()
         },
         finish:()=>{
           if(!this.live) return this.reportLive()
@@ -217,25 +233,35 @@ export class Lobby {
   }
   fail(reason) {
     if(this.closed) return
+    const {error}=this.hooks
     this.close()
-    this.hooks.error(reason)
+    error(reason)
   }
   expire() {
     if(this.closed) return
+    const {expire}=this.hooks
     this.close()
-    this.hooks.idle()
+    expire()
   }
   close(notify=true) {
     if(this.closed) return
     this.closed=true
     clearTimeout(this.timer)
     clearInterval(this.heartbeat)
+    clearInterval(this.readyTimer)
     this.stopCountdown()
-    this.ws.onclose=null
-    if(notify && this.ws.readyState===WebSocket.OPEN) {
-      try {this.ws.send(JSON.stringify([VERSION,'leave']))} catch {}
+    const ws=this.ws
+    ws.onopen=ws.onmessage=ws.onclose=null
+    if(notify && ws.readyState===WebSocket.OPEN) {
+      try {ws.send(JSON.stringify([VERSION,'leave']))} catch {}
     }
-    this.ws.close(1000)
+    if(ws.readyState<WebSocket.CLOSING) ws.close(1000)
+    this.session?.close()
     this.mesh?.close()
+    this.session=this.mesh=this.hooks=null
+    this.members=[]
+    this.survivors=null
+    this.early.clear()
+    this.cancelled.clear()
   }
 }

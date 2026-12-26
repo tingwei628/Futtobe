@@ -12,7 +12,7 @@ Fight on a floating island in a 3D free-for-all. Each fighter starts with **100 
 
 **Multiplayer** — Choose a room capacity of 2, 4, 6, or 8 and select **Create room**. Share the invite link or 16-character code with friends. Guests select **Join room**. Wait for everyone you invited to connect before selecting **Ready**. The match starts as soon as all connected players are ready, even if the room has empty slots. At least two players are required.
 
-The lobby stays open for remaining players when someone leaves, including the host. An interrupted countdown or startup returns players to the same room. Once a match is underway, two or more remaining players can continue from a shared game state after a brief pause. A single remaining player returns to the lobby, which closes after 60 seconds of inactivity.
+The lobby stays open for remaining players when someone leaves, including the host. An interrupted countdown or startup returns players to the same room. Once a match is underway, two or more remaining players can continue from a shared game state after a brief pause. When only one player remains in the room, a 60-second countdown starts. The room closes unless another player joins and selects **Ready** before the deadline.
 
 | Control | Action |
 | --- | --- |

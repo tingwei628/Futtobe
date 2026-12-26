@@ -78,22 +78,31 @@ let look=192,match=null,lobby=null
 const controls=new Controls()
 const touchKeys=$('touchKeys'), activeTouches=new Map()
 function clearKeys() {
-  for(const key of activeTouches.values()) delete key.dataset.held
+  for(const [pointer,key] of activeTouches) {
+    delete key.dataset.held
+    if(key.hasPointerCapture(pointer)) key.releasePointerCapture(pointer)
+  }
   activeTouches.clear()
   controls.reset(look)
 }
-function home() {
+function clearMatch() {
   clearKeys()
-  lobby?.close()
-  lobby=null
   match?.close()
-  match=null
-  state=null
+  match=state=null
+  names=[]
   paused=false
   hud.hidden=true
   menu.hidden=false
+  $('ranking').replaceChildren()
+  view.end()
+}
+function home() {
+  lobby?.close()
+  lobby=null
+  clearMatch()
   panel.close()
-  view.resize(false)
+  panel.replaceChildren()
+  panel.oncancel=null
   refreshWins()
   $('debug').hidden=!prefs.debug
   icon()
@@ -259,7 +268,7 @@ $('multiBtn').onclick=()=>multiplayer()
 function openRoom(code,capacity) {
   let ready
   function showRoom(recovered=false) {
-    dialog('Private room','<div class="roomCode"></div><div class="board"></div><p id="connection">Connecting…</p>')
+    dialog('Private room','<div class="roomCode"></div><div class="board"></div><p id="connection">Connecting…</p><small id="readyDeadline" hidden></small>')
     panel.querySelector('.roomCode').textContent=code
     if(recovered) {
       const note=document.createElement('small')
@@ -294,19 +303,21 @@ function openRoom(code,capacity) {
         }
         ready.disabled=!complete
         ready.textContent=isReady?'Unready':'Ready'
-        const status=lobby.starting?'Starting soon…':lobby.session?'Checking match…':members.length<2?'Invite someone · closes after 1 minute idle':
+        const status=lobby.starting?'Starting soon…':lobby.session?'Checking match…':members.length<2?'Invite another player':
           complete?'Ready up to start':Array.from(mesh.links.values()).some(link=>link.failed)?
             'Peer unavailable · try leaving and rejoining':'Connecting peers…'
         $('connection').textContent=members.length+'/'+lobby.capacity+' players · '+status
       },
+      readyDeadline(seconds) {
+        const timer=$('readyDeadline')
+        if(!timer) return
+        timer.hidden=seconds===null
+        const text=seconds===null?'':`Room closes in ${seconds}s unless another player is ready.`
+        if(timer.textContent!==text) timer.textContent=text
+      },
       play(session){match=session},
       recover() {
-        clearKeys()
-        match=state=null
-        paused=false
-        menu.hidden=false
-        hud.hidden=true
-        view.resize(false)
+        clearMatch()
         showRoom(true)
       },
       resync(s,players,id) {
@@ -314,9 +325,9 @@ function openRoom(code,capacity) {
         notice('Match resumed',45)
       },
       start,sample,step:advance,notice,finish:conclude,
-      idle() {
+      expire() {
         home()
-        dialog('Room closed','<p>The room closed after one minute of inactivity with one player remaining.</p>')
+        dialog('Room closed','<p>No other player was ready before the 60-second countdown ended.</p>')
         button('Multiplayer',()=>multiplayer(),'action gold')
         button('Main menu',home,'link')
       },
@@ -377,8 +388,6 @@ window.addEventListener('keydown',e=>{
   if(e.key==='Escape'){e.preventDefault();pause()}
 })
 window.addEventListener('keyup',e=>controls.key(e.code||e.key,false))
-panel.addEventListener('pointerdown',()=>lobby?.activity())
-panel.addEventListener('keydown',e=>{if(!e.repeat) lobby?.activity()})
 touchKeys.addEventListener('pointerdown',e=>{
   const key=e.target.closest('[data-key]')
   if(!key || e.button!==0 || !state || paused || panel.open || touchKeys.hidden) return
@@ -476,9 +485,11 @@ function frame(now) {
   requestAnimationFrame(frame)
 }
 window.addEventListener('pagehide',e=>{
+  if(e.persisted) return home()
   lobby?.close()
   match?.close()
-  if(!e.persisted){view.dispose();closeSound()}
+  view.dispose()
+  closeSound()
 })
 home()
 const invite=new URLSearchParams(location.hash.slice(1)).get('room')
