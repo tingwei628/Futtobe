@@ -10,9 +10,16 @@ export default {
     if(request.method!=='GET' || request.headers.get('Upgrade')?.toLowerCase()!=='websocket')
       return reject(426)
     if(request.headers.get('Origin')!==url.origin) return reject(403)
+    const creating=url.searchParams.has('create')
     if(url.search && url.search!=='?create=1' &&
       !ROOM_SIZES.some(n=>url.search==='?create=1&size='+n)) return reject(400)
     try {
+      const limiter=creating?env.CREATE_ROOM_LIMIT:env.JOIN_ROOM_LIMIT
+      const key=request.headers.get('CF-Connecting-IP') || 'unknown'
+      const {success}=await limiter.limit({key})
+      if(!success) return new Response(null,{status:429,headers:{
+        'Cache-Control':'no-store','Retry-After':'60'
+      }})
       return await env.ROOMS.get(env.ROOMS.idFromName(path[3])).fetch(request)
     } catch {return reject(503)}
   }
