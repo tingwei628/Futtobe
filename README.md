@@ -4,6 +4,8 @@
 
 Fight on a floating island in a 3D free-for-all. Each fighter starts with **100 HP**. The last fighter with HP remaining wins. If the last fighters go down together, the match ends in a draw.
 
+![Eight fighters battle on a floating island as ring waves spread across the arena](media/gameplay.jpg)
+
 **Single Player** — Choose 2, 4, 6, 8, 12, or 16 fighters, including yourself. Bots fill the remaining slots. The arena grows with the starting roster, from 33 to 51 meters across. After elimination, you can spectate or select **Play again**.
 
 **Multiplayer** — Choose a room capacity of 2, 4, 6, or 8 and select **Create room**. Share the invite link or 16-character code with friends. Guests select **Join room**. Wait for everyone you invited to connect before selecting **Ready**. The match starts as soon as all connected players are ready, even if the room has empty slots. At least two players are required.
@@ -26,34 +28,35 @@ Guard just before impact to block all attack damage for 0.2 seconds. Keep holdin
 ## Architecture diagram
 
 ```mermaid
-flowchart TB
-    subgraph Cloudflare
-        Assets["Static assets · public/"]
-        Worker["Worker · /api/room/*"]
-        Room["Room Durable Object · one per room code"]
-        Worker -->|Route WebSocket upgrade| Room
-    end
+sequenceDiagram
+    participant A as Player A
+    participant C as Cloudflare room
+    participant B as Player B
 
-    subgraph Browsers
-        Solo["Single player · local simulation and bots"]
-        A["Player A · local simulation"]
-        B["Player B · local simulation"]
-        C["Player C · local simulation"]
-        A <-->|WebRTC| B
-        B <-->|WebRTC| C
-        C <-->|WebRTC| A
+    A->>C: Open WebSocket and create room
+    B->>C: Open WebSocket and join with invite code
+    Note over A,B: Browsers gather ICE candidates with help from STUN
+    A->>C: Send SDP offer and ICE candidates
+    C-->>B: Forward offer and candidates
+    B->>C: Send SDP answer and ICE candidates
+    C-->>A: Forward answer and candidates
+    Note over A,B: After ICE checks, browsers open a direct WebRTC data channel
+    A->>C: Ready
+    B->>C: Ready
+    Note over A,B: Room sends match setup to both players over WebSocket
+    A->>B: Verify match setup over WebRTC
+    B->>A: Verify match setup over WebRTC
+    A->>C: Confirm
+    B->>C: Confirm
+    Note over A,B: Room tells both players to start, then closes the WebSockets
+    loop During the match
+        A->>B: Send game inputs and state checksums
+        B->>A: Send game inputs and state checksums
     end
-
-    Assets --> Solo
-    Assets --> A
-    Assets --> B
-    Assets --> C
-    A <-->|Lobby signaling| Room
-    B <-->|Lobby signaling| Room
-    C <-->|Lobby signaling| Room
+    Note over A,B: Both players verify the final checksum before showing results
 ```
 
-The diagram shows a three-player room. Every pair of players opens a direct WebRTC data channel. Once all players confirm the roster, seed, and initial state, the room starts the match and closes the signaling sockets. Each browser runs the same simulation at 30 ticks per second, exchanges inputs with every peer, and compares state checksums. Three.js renders the arena locally.
+The diagram shows one pair. In larger rooms, every pair opens its own data channel. Each browser runs the simulation locally from the shared inputs. If the browsers cannot establish a direct connection, the room cannot start.
 
 ## Deployment
 
