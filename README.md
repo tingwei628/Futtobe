@@ -12,7 +12,7 @@ Fight on a floating island in a 3D free-for-all. Each fighter starts with **100 
 
 **Multiplayer** — Choose a room capacity of 2, 4, 6, or 8 and select **Create room**. Share the invite link or 16-character code with friends. Guests select **Join room**. Wait for everyone you invited to connect before selecting **Ready**. The match starts as soon as all connected players are ready, even if the room has empty slots. At least two players are required.
 
-The lobby stays open for remaining players when someone leaves, including the host. A lobby with one player closes after 60 seconds without lobby interaction.
+The lobby stays open for remaining players when someone leaves, including the host. If someone leaves during the start countdown, the other players return to Ready in the same room. A lobby with one player closes after 60 seconds without lobby interaction.
 
 | Control | Action |
 | --- | --- |
@@ -72,6 +72,7 @@ sequenceDiagram
     B->>A: Verify initial match state over WebRTC
     A->>R: Confirm
     B->>R: Confirm
+    Note over A,B: Room starts a short countdown and checks that all peers are still ready
     Note over A,B: Room sends Go and closes signaling sockets
     loop Match and result verification
         A->>B: Game inputs and state checksums

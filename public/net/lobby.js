@@ -50,6 +50,14 @@ export class Lobby {
     const mine=this.members.find(m=>m.id===this.mesh.id)
     const complete=this.members.length>=2 && this.members.every(p=>p===mine || this.mesh.has(p.id))
     this.hooks.room(this.members,this.mesh,!!(complete&&!this.session),mine?.ready)
+    if(complete && this.canLaunch) {
+      this.canLaunch=false
+      this.send('launch',this.session.params.id)
+    }
+  }
+  stopCountdown() {
+    clearTimeout(this.countdownTimer)
+    this.starting=this.canLaunch=false
   }
   handle(type,d,arg) {
     if(type==='error') return this.fail(String(d).slice(0,128))
@@ -71,6 +79,7 @@ export class Lobby {
     if(type==='room' && Array.isArray(d) && ROOM_SIZES.includes(arg) && d.length<=arg &&
       d.every(m=>typeof m.name==='string' && NAME.test(m.name) && typeof m.ready==='boolean')) {
       clearTimeout(this.timer)
+      this.stopCountdown()
       if(this.session) {
         this.cancelled.add(this.session.params.id)
         this.session=null
@@ -103,8 +112,19 @@ export class Lobby {
       this.early.clear()
       return
     }
+    if(type==='starting' && this.session && d===this.session.params.id) {
+      if(this.starting) return
+      this.starting=true
+      this.countdownTimer=setTimeout(()=>{
+        this.canLaunch=true
+        this.show()
+      },2000)
+      this.show()
+      return
+    }
     if(type==='go' && this.session && d===this.session.params.id) {
       clearTimeout(this.timer)
+      this.stopCountdown()
       this.playing=true
       this.ws.onclose=null
       this.ws.close(1000)
@@ -125,10 +145,15 @@ export class Lobby {
     this.hooks.idle()
   }
   close() {
+    if(this.closed) return
     this.closed=true
     clearTimeout(this.timer)
+    this.stopCountdown()
     this.ws.onclose=null
-    this.ws.close()
+    if(!this.playing && this.ws.readyState===WebSocket.OPEN) {
+      try {this.ws.send(JSON.stringify([VERSION,'leave']))} catch {}
+    }
+    this.ws.close(1000)
     this.mesh?.close()
   }
 }

@@ -285,7 +285,7 @@ function openRoom(code,capacity) {
         }
         ready.disabled=!complete
         ready.textContent=isReady?'Unready':'Ready'
-        const status=lobby.session?'Checking match…':members.length<2?'Invite someone · closes after 1 minute idle':
+        const status=lobby.starting?'Starting soon…':lobby.session?'Checking match…':members.length<2?'Invite someone · closes after 1 minute idle':
           complete?'Ready up to start':Array.from(mesh.links.values()).some(link=>link.failed)?
             'Peer unavailable · try leaving and rejoining':'Connecting peers…'
         $('connection').textContent=members.length+'/'+lobby.capacity+' players · '+status
