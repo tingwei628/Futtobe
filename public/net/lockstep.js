@@ -49,6 +49,14 @@ export class Lockstep {
     this.hooks.start(this.state,this.params.roster.map(p=>p[1]),this.me)
     this.sample(now)
   }
+  // Hidden tabs can lose animation frames. Peer inputs drive the clock there,
+  // with a timer for quiet channels and timeout checks.
+  setBackground(hidden) {
+    clearInterval(this.backgroundTimer)
+    this.backgroundTimer=hidden && !this.done
+      ? setInterval(()=>this.frame(performance.now()),1000/C.hz)
+      : null
+  }
   receive(id,msg,now) {
     if(this.done) return
     const i=this.ids.indexOf(id)
@@ -71,6 +79,7 @@ export class Lockstep {
       if(t!==this.expected[i] || t>this.state.tick+FUTURE) return this.fail('Invalid input sequence.')
       this.expected[i]++
       this.insert(i,t,data)
+      if(this.backgroundTimer) this.frame(now)
       return
     }
     if(type==='check' && msg.length===4 && validHash(data) && integer(t,1,C.ticks)) {
@@ -192,17 +201,21 @@ export class Lockstep {
   finish() {
     if(!this.verified || this.confirmed.size!==this.peers || this.done) return
     this.done=true
+    this.setBackground(false)
     this.status='verified'
     this.hooks.finish()
   }
   fail(reason) {
     if(this.done) return
-    this.done=true
     this.status='cancelled'
-    this.mesh.close()
+    this.close()
     this.hooks.error(reason)
   }
-  close(){ this.done=true;this.mesh.close() }
+  close() {
+    this.done=true
+    this.setBackground(false)
+    this.mesh.close()
+  }
   download() {
     const text=JSON.stringify({params:this.params,inputs:this.log,tick:this.state.tick,hash:checksum(this.state)})
     const url=URL.createObjectURL(new Blob([text],{type:'application/json'}))

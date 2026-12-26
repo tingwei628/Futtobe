@@ -82,7 +82,7 @@ npx wrangler deploy
 
 - Use a desktop browser with WebGL 2, a keyboard, and a mouse. Opening `public/index.html` directly only displays launch instructions. The solo launcher does not host multiplayer rooms.
 - Direct WebRTC connections use STUN without a TURN relay. Some routers and firewalls can prevent a room from connecting. Peers may see one another’s network addresses. Share invitations only with people you trust.
-- A slow peer can stall the match. Hiding the tab, disconnecting, or losing synchronization can cancel the match for everyone. Players cannot reconnect or join mid-match.
+- Switching tabs pauses solo play. In multiplayer, the match continues and your fighter stops taking input until you return. Your fighter can still take damage. If a browser suspends a tab, a peer disconnects, or the game loses synchronization, the match can time out or end for everyone. Players cannot reconnect or join mid-match.
 - Each player runs the simulation. Checksum comparisons detect disagreements but cannot guarantee fair play. An eight-player room requires 28 direct connections. Public eight-player matches have yet to be verified.
 - Cloudflare usage limits can prevent new rooms from opening. Solo games and matches that have completed signaling can continue without the room service.
 - Solo wins and settings are stored in the current browser for the site's origin. Changing the browser, host, or port gives you a separate record.

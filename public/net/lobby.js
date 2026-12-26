@@ -96,7 +96,6 @@ export class Lobby {
       this.ws.close(1000)
       this.hooks.play(this.session)
       this.session.start(performance.now())
-      if(document.hidden) this.session.fail('Tab hidden. Match cancelled.')
       return
     }
     throw Error('Unexpected message')

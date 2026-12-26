@@ -47,7 +47,7 @@ window.addEventListener('storage',event=>{
 window.addEventListener('pageshow',refreshWins)
 const safeName=value=>String(value).trim().replace(/[^a-zA-Z0-9 _-]/g,'').slice(0,12) || 'Player'
 prefs.name=safeName(prefs.name)
-const sound=(type,level)=>{if(prefs.sound) effect(type,level)}
+const sound=(type,level)=>{if(prefs.sound && !document.hidden) effect(type,level)}
 const icon=()=>$('sound').querySelector('use').setAttribute('href',prefs.sound?'#audio':'#mute')
 function button(label,fn,style='action') {
   const b=document.createElement('button')
@@ -201,6 +201,7 @@ function start(s,players,id) {
   notice('Fight!',25)
   updateHUD()
   prevTime=performance.now()
+  match?.setBackground(document.hidden)
 }
 function sizePicker(key,options) {
   if(!options.includes(prefs[key])) prefs[key]=4
@@ -359,15 +360,13 @@ window.addEventListener('mouseup',e=>controls.button(e.button,false))
 window.addEventListener('pointercancel',clearKeys)
 window.addEventListener('blur',clearKeys)
 document.addEventListener('visibilitychange',()=>{
-  if(document.hidden) {
-    clearKeys()
-    if(match) match.fail('Tab hidden. Match cancelled.')
-    else pause()
-  }
+  if(document.hidden) clearKeys()
+  if(match) match.setBackground(document.hidden)
+  else if(document.hidden) pause()
 })
 window.addEventListener('resize',()=>view.resize())
 function sample() {
-  if(panel.open || !state.players[me].hp) return [0,0,look,0]
+  if(document.hidden || panel.open || !state.players[me].hp) return [0,0,look,0]
   return controls.sample(view,state.players[me],state.players)
 }
 function advance(inputs) {
@@ -394,7 +393,7 @@ let frames=0,stamp=0
 const interval=1000/C.hz
 function frame(now) {
   // Leave GPU headroom while the menu is open or solo play is paused.
-  if((!state || paused) && now-prevTime<1000/30) {
+  if(document.hidden || ((!state || paused) && now-prevTime<1000/30)) {
     requestAnimationFrame(frame)
     return
   }
