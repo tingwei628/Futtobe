@@ -29,40 +29,57 @@ Guard just before impact to block all attack damage for 0.2 seconds. Keep holdin
 
 ```mermaid
 sequenceDiagram
-    participant A as Player A
-    participant C as Cloudflare room
-    participant B as Player B
-
-    A->>C: Open WebSocket and create room
-    B->>C: Open WebSocket and join with invite code
-    Note over A,B: Browsers gather ICE candidates with help from STUN
-    A->>C: Send SDP offer and ICE candidates
-    C-->>B: Forward offer and candidates
-    B->>C: Send SDP answer and ICE candidates
-    C-->>A: Forward answer and candidates
-    Note over A,B: After ICE checks, browsers open a direct WebRTC data channel
-    A->>C: Ready
-    B->>C: Ready
-    Note over A,B: Room sends match setup to both players over WebSocket
-    A->>B: Verify match setup over WebRTC
-    B->>A: Verify match setup over WebRTC
-    A->>C: Confirm
-    B->>C: Confirm
-    Note over A,B: Room tells both players to start, then closes the WebSockets
-    loop During the match
-        A->>B: Send game inputs and state checksums
-        B->>A: Send game inputs and state checksums
+    participant A as Browser A
+    box Cloudflare
+        participant S as Static Assets
+        participant W as Worker
+        participant R as Room Durable Object
+        participant T as STUN
     end
-    Note over A,B: Both players verify the final checksum before showing results
+    participant B as Browser B
+
+    A->>S: Load game over HTTPS
+    B->>S: Load game over HTTPS
+    Note over S: Serve HTML, JavaScript and assets from public/
+
+    Note over W: Check each request before forwarding<br/>Per IP, create 10/min or join 40/min. Over limit returns 429.
+    A->>W: Request a WebSocket to create a room
+    W->>R: Forward accepted upgrade by room code
+    B->>W: Request a WebSocket with the invite code
+    W->>R: Forward accepted upgrade to the same room
+    Note over R: One Durable Object per room handles lobby and signaling
+
+    A->>T: Ask for public address and port
+    T-->>A: Report observed address and port
+    B->>T: Ask for public address and port
+    T-->>B: Report observed address and port
+    A->>R: Send SDP offer and ICE candidates
+    R-->>B: Forward offer and candidates
+    B->>R: Send SDP answer and ICE candidates
+    R-->>A: Forward answer and candidates
+    Note over A,B: ICE connectivity checks establish a direct WebRTC data channel
+
+    A->>R: Ready
+    B->>R: Ready
+    Note over A,B: Room sends the roster and match seed
+    A->>B: Verify initial match state over WebRTC
+    B->>A: Verify initial match state over WebRTC
+    A->>R: Confirm
+    B->>R: Confirm
+    Note over A,B: Room sends Go and closes signaling sockets
+    loop Match and result verification
+        A->>B: Game inputs and state checksums
+        B->>A: Game inputs and state checksums
+    end
 ```
 
-The diagram shows one pair. In larger rooms, every pair opens its own data channel. Each browser runs the simulation locally from the shared inputs. If the browsers cannot establish a direct connection, the room cannot start.
+Static file requests go straight to Static Assets. Requests to `/api/room/*` go to the Worker first. STUN helps the browsers discover connection candidates, and gameplay traffic stays on the peer data channels. In larger rooms, every pair opens its own channel and each browser runs the simulation locally. [Static Assets](https://developers.cloudflare.com/workers/static-assets/binding/) · [Workers Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
 
 ## Deployment
 
 Use Node.js 22.19.0 or later. Run commands from the project root.
 
-**Local solo play** — Double-click `Play-Futtobe.cmd` on Windows or run `npm run solo` and open the URL printed in the terminal. Keep the terminal open while playing. The launcher serves the bundled game files and requires no package installation.
+**Local solo play** — Run `npm run solo` and open the URL printed in the terminal. Keep the terminal open while playing. The local server uses the bundled game files and requires no package installation.
 
 **Cloudflare Workers** — Install the pinned dependencies, sign in, and preview the deployment.
 
@@ -83,7 +100,7 @@ npx wrangler deploy
 
 ## Limitations
 
-- Use a desktop browser with WebGL 2, a keyboard, and a mouse. Opening `public/index.html` directly only displays launch instructions. The solo launcher does not host multiplayer rooms.
+- Use a desktop browser with WebGL 2, a keyboard, and a mouse. Opening `public/index.html` directly only displays launch instructions. The local solo server does not host multiplayer rooms.
 - Direct WebRTC connections use STUN without a TURN relay. Some routers and firewalls can prevent a room from connecting. Peers may see one another’s network addresses. Share invitations only with people you trust.
 - Switching tabs pauses solo play. In multiplayer, the match continues and your fighter stops taking input until you return. Your fighter can still take damage. If a browser suspends a tab, a peer disconnects, or the game loses synchronization, the match can time out or end for everyone. Players cannot reconnect or join mid-match.
 - Each player runs the simulation. Checksum comparisons detect disagreements but cannot guarantee fair play. An eight-player room requires 28 direct connections. Public eight-player matches have yet to be verified.
