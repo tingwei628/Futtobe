@@ -24,6 +24,10 @@
 <canvas id="arena" aria-label="Futtobe 3D arena"></canvas>
 <main id="menu">
   <div class="record badge" title="Single Player victories saved in this browser at this address"><svg><use href="#cup"/></svg><span>SOLO WINS</span><strong id="wins">0</strong></div>
+  <div id="playerStats" class="badge" hidden>
+    <span title="Browsers active in the last minute"><i></i>Online <strong id="online"></strong></span>
+    <span title="Browsers that have started a solo or multiplayer match"><svg><use href="#party"/></svg>Total players <strong id="totalPlayers"></strong></span>
+  </div>
   <nav>
     <button id="sound" class="square" title="Toggle sound" aria-label="Toggle sound"><svg><use href="#audio"/></svg></button>
     <button id="settings" class="square" title="Settings" aria-label="Settings"><svg><use href="#gear"/></svg></button>

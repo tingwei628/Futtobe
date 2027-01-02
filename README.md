@@ -8,6 +8,8 @@ Fight on a floating island in a 3D free-for-all. Each fighter starts with **100 
 
 ![Eight fighters battle on a floating island as ring waves spread across the arena](media/gameplay.jpg)
 
+The main menu shows **Online** and **Total players**. Online counts browsers seen in the past 60 seconds, including those in the menu, lobby, and matches. Total players counts each browser once when it first starts a solo or multiplayer match. Bots and replays do not increase the total.
+
 **Single Player** — Choose 2, 4, 6, 8, 12, or 16 fighters, including yourself. Bots fill the remaining slots. The arena grows with the starting roster, from 33 to 51 meters across. After elimination, you can spectate or select **Play again**.
 
 **Multiplayer** — Choose a room capacity of 2, 4, 6, or 8 and select **Create room**. Share the invite link or 16-character code with friends. Guests select **Join room**. Wait for everyone you invited to connect before selecting **Ready**. The match starts as soon as all connected players are ready, even if the room has empty slots. At least two players are required.
@@ -83,6 +85,8 @@ sequenceDiagram
 
 Static file requests go straight to Static Assets. Requests to `/api/room/*` go to the Worker first. STUN helps the browsers discover connection candidates, and gameplay traffic stays on the peer data channels. In larger rooms, every pair opens its own channel and each browser runs the simulation locally. [Static Assets](https://developers.cloudflare.com/workers/static-assets/binding/) · [Workers Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
 
+Visible tabs check in with `POST /api/players` every 20 seconds and report their first match. The Worker limits these requests to 120 per IP per minute. A separate `PlayerStats` Durable Object uses a random ID stored in IndexedDB to count each browser profile once across tabs.
+
 ## Deployment
 
 Use Node.js 22.19.0 or later. Run commands from the project root.
@@ -98,7 +102,7 @@ npx wrangler whoami
 npx wrangler deploy --dry-run
 ```
 
-Verify the account and the Worker name in [wrangler.jsonc](wrangler.jsonc). The configuration serves `public/`, routes room requests to `worker/index.js`, and binds the SQLite-backed `Room` Durable Object as `ROOMS`. Keep credentials and private files outside `public/`.
+Verify the account and the Worker name in [wrangler.jsonc](wrangler.jsonc). The configuration serves `public/` and routes `/api/*` to `worker/index.js`. Keep both migrations. They provision the SQLite-backed `Room` (`ROOMS`) and `PlayerStats` (`PLAYER_STATS`) Durable Objects. Keep credentials and private files outside `public/`.
 
 When ready to publish, run the following command and open the HTTPS URL printed by Wrangler.
 
@@ -114,3 +118,4 @@ npx wrangler deploy
 - Each player runs the simulation. Checksum comparisons detect disagreements but cannot guarantee fair play. An eight-player room requires 28 direct connections. Public eight-player matches have yet to be verified.
 - Cloudflare usage limits can prevent room access. Solo games run locally.
 - Solo wins and settings are stored in the current browser for the site's origin. Changing the browser, host, or port gives you a separate record.
+- Player counts are estimates based on browser reports since the stats feature was deployed. Switching devices or profiles, clearing site data, or blocking storage can count the same person again. The counters stay hidden on the local solo server or when the stats service is unavailable.

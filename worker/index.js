@@ -3,26 +3,60 @@ import { C } from '../public/game/sim.js'
 import { VERSION,INPUT_DELAY,CODE,ID,NAME,HASH,MAX_SIGNAL,ROOM_SIZES,ROOM_PING,ROOM_PONG,LONE_WAIT_MS,validSignal,fits,integer } from '../public/net/protocol.js'
 
 const reject=status=>new Response(null,{status,headers:{'Cache-Control':'no-store'}})
+
 export default {
   async fetch(request,env) {
     const url=new URL(request.url), path=url.pathname.split('/')
-    if(path.length!==4 || path[1]!=='api' || path[2]!=='room' || !CODE.test(path[3]))
-      return reject(404)
-    if(request.method!=='GET' || request.headers.get('Upgrade')?.toLowerCase()!=='websocket')
-      return reject(426)
+    const stats=url.pathname==='/api/players'
+    let limiter,id,event
+    if(stats) {
+      if(request.method!=='POST') return reject(405)
+      id=request.headers.get('X-Player-ID')
+      event=request.headers.get('X-Player-Event')
+      if(url.search || !/^[0-9a-f]{32}$/.test(id) || !['online','play'].includes(event)) return reject(400)
+      limiter=env.PLAYER_STATS_LIMIT
+    } else {
+      if(path.length!==4 || path[1]!=='api' || path[2]!=='room' || !CODE.test(path[3]))
+        return reject(404)
+      if(request.method!=='GET' || request.headers.get('Upgrade')?.toLowerCase()!=='websocket')
+        return reject(426)
+      if(url.search && url.search!=='?create=1' &&
+        !ROOM_SIZES.some(n=>url.search==='?create=1&size='+n)) return reject(400)
+      limiter=url.searchParams.has('create')?env.CREATE_ROOM_LIMIT:env.JOIN_ROOM_LIMIT
+    }
     if(request.headers.get('Origin')!==url.origin) return reject(403)
-    const creating=url.searchParams.has('create')
-    if(url.search && url.search!=='?create=1' &&
-      !ROOM_SIZES.some(n=>url.search==='?create=1&size='+n)) return reject(400)
     try {
-      const limiter=creating?env.CREATE_ROOM_LIMIT:env.JOIN_ROOM_LIMIT
       const key=request.headers.get('CF-Connecting-IP') || 'unknown'
       const {success}=await limiter.limit({key})
       if(!success) return new Response(null,{status:429,headers:{
         'Cache-Control':'no-store','Retry-After':'60'
       }})
+      if(stats) {
+        const players=env.PLAYER_STATS.getByName('global')
+        const counts=await players.record(id,event==='play')
+        return Response.json(counts,{headers:{'Cache-Control':'no-store'}})
+      }
       return await env.ROOMS.get(env.ROOMS.idFromName(path[3])).fetch(request)
     } catch {return reject(503)}
+  }
+}
+
+export class PlayerStats extends DurableObject {
+  constructor(ctx,env) {
+    super(ctx,env)
+    this.sql=ctx.storage.sql
+    this.sql.exec('CREATE TABLE IF NOT EXISTS online (id TEXT PRIMARY KEY, seen INTEGER NOT NULL)')
+    this.sql.exec('CREATE INDEX IF NOT EXISTS last_seen ON online(seen)')
+    this.sql.exec('CREATE TABLE IF NOT EXISTS players (number INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL)')
+  }
+  record(id,played) {
+    const now=Date.now()
+    this.sql.exec('DELETE FROM online WHERE seen <= ?',now-60000)
+    this.sql.exec('INSERT INTO online VALUES (?,?) ON CONFLICT(id) DO UPDATE SET seen=excluded.seen',id,now)
+    if(played) this.sql.exec('INSERT OR IGNORE INTO players (id) VALUES (?)',id)
+    // The player registry is append-only. Its last row number is the lifetime count.
+    return this.sql.exec(`SELECT (SELECT count(*) FROM online) AS online,
+      coalesce(max(number),0) AS total FROM players`).one()
   }
 }
 

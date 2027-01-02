@@ -1,5 +1,6 @@
 import { C,create,step,SUPER,GUARD } from './game/sim.js'
 import { Lobby,newCode } from './net/lobby.js'
+import { trackPlayers } from './net/players.js'
 import { CODE,ROOM_SIZES } from './net/protocol.js'
 import { Controls } from './game/controls.js'
 import { bot } from './game/bot.js'
@@ -180,6 +181,12 @@ function notice(text,ticks=32) {
   noticeUntil=state.tick+ticks
 }
 let lastTime
+const countPlayer=trackPlayers((online,total)=>{
+  $('playerStats').hidden=online===null
+  if(online===null) return
+  $('online').textContent=online.toLocaleString('en-US')
+  $('totalPlayers').textContent=total.toLocaleString('en-US')
+})
 const skills=[...document.querySelectorAll('.binding span')]
 function updateHUD(healthChanged=false) {
   const p=state.players[me]
@@ -217,6 +224,7 @@ function start(s,players,id) {
   updateHUD()
   prevTime=performance.now()
   match?.setBackground(document.hidden)
+  countPlayer()
 }
 function sizePicker(key,options) {
   if(!options.includes(prefs[key])) prefs[key]=4
